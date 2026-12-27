@@ -77,6 +77,8 @@ import com.finmax.ui.components.ScreensaverState
 import com.finmax.ui.components.TopBar
 import com.finmax.ui.components.holdUpStaysInside
 import com.finmax.ui.components.friendlyError
+import com.finmax.holyarrs.SignInResult
+import com.finmax.holyarrs.SignInWay
 import com.finmax.ui.login.FmTextField
 import com.finmax.ui.theme.Fm
 import com.finmax.ui.components.focusMemory
@@ -102,6 +104,7 @@ enum class Section(val title: String, val blurb: String) {
     SCREENSAVER("Screensaver", "Your library's artwork when the TV sits idle."),
     DISCOVER("Discover", "Seerr, for trending titles and requests."),
     BAZARR("Bazarr", "More subtitles and audio-based sync."),
+    HOLYARRS("HolyArrs", "One app in place of Seerr, Bazarr, Sonarr and Radarr."),
     ABOUT("About & updates", "Version, device and app updates."),
 }
 
@@ -115,6 +118,7 @@ private fun Section.icon(): ImageVector = when (this) {
     Section.SCREENSAVER -> Ic.Tv
     Section.DISCOVER -> Ic.Sparkles
     Section.BAZARR -> Ic.Download
+    Section.HOLYARRS -> Ic.Layers
     Section.ABOUT -> Ic.Info
 }
 
@@ -355,6 +359,7 @@ private fun Pane(s: Section, focusFirst: Boolean) {
             }
             Section.DISCOVER -> item { SeerrSettings(f) }
             Section.BAZARR -> item { BazarrSettings(f) }
+            Section.HOLYARRS -> item { HolyArrsSettings(f) }
             Section.ABOUT -> {
                 item { UpdateRows(f) }
                 item {
@@ -635,6 +640,151 @@ private fun BazarrSettings(first: Modifier) {
             status = "Disconnected"
         },
     )
+}
+
+/** Address first, then the account HolyArrs offers to sign in with; the password is sent once and never kept. */
+@Composable
+private fun HolyArrsSettings(first: Modifier) {
+    val app = FinmaxApp.instance
+    val client = app.holyArrs.client
+    val st by app.settings.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val profile = app.sessions.session.value
+    // Usually on the same machine as Jellyfin, at its standard port.
+    var url by remember {
+        mutableStateOf(st.holyArrsUrl.ifBlank { runCatching { java.net.URI(profile!!.server.url).host }.getOrNull()?.let { "http://$it:6262" }.orEmpty() })
+    }
+    var ways by remember { mutableStateOf<Set<SignInWay>>(emptySet()) }
+    // The profile in use comes first: HolyArrs still wants its password, but nothing else.
+    val accounts = buildList {
+        if (SignInWay.JELLYFIN in ways) {
+            profile?.let { add(it.user.name to SignInWay.JELLYFIN) }
+            add("" to SignInWay.JELLYFIN)
+        }
+        if (SignInWay.HOLYARRS in ways) add("" to SignInWay.HOLYARRS)
+    }
+    var picked by remember { mutableStateOf(0) }
+    val account = accounts.getOrNull(picked)
+    var name by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var step by remember { mutableStateOf<SignInResult.NeedsCode?>(null) }
+    var code by remember { mutableStateOf("") }
+    var signedIn by remember { mutableStateOf(client.isSignedIn) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val device = "finmax on ${android.os.Build.MODEL}"
+    // Each step replaces the buttons of the last one: focus goes to the new step's first control.
+    var moves by remember { mutableStateOf(0) }
+    val next = remember { FocusRequester() }
+    LaunchedEffect(moves) { if (moves > 0) { delay(80); runCatching { next.requestFocus() } } }
+
+    fun run(doing: String, block: suspend () -> String) {
+        if (busy) return
+        busy = true
+        status = doing
+        scope.launch {
+            status = runCatching { block() }.getOrElse { "Failed: ${friendlyError(it)}" }
+            busy = false
+        }
+    }
+    LaunchedEffect(Unit) { if (!signedIn && st.holyArrsUrl.isNotBlank()) runCatching { ways = client.ways() } }
+    fun finished(r: SignInResult): String = when (r) {
+        is SignInResult.NeedsCode -> { step = r; moves++; "Enter the code from your authenticator app" }
+        is SignInResult.Done -> {
+            step = null; password = ""; code = ""; signedIn = true; moves++
+            com.finmax.ui.discover.SeerrRequests.status.clear()
+            if (r.lasting) "Signed in" else "Signed in for up to 30 days. Use your HolyArrs password to stay signed in for longer."
+        }
+    }
+
+    fun signIn() = account?.let { (known, way) ->
+        run("Signing in…") {
+            finished(runCatching { client.signIn(way, known.ifEmpty { name.trim() }, password, device) }.getOrElse { moves++; throw it })
+        }
+    }
+
+    Column(Modifier.padding(start = 50.dp, end = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        val note: @Composable () -> Unit = {
+            status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (it.startsWith("Failed")) Fm.Error else Fm.Success) }
+        }
+        if (signedIn) {
+            val me = client.account
+            Text(
+                "Signed in as ${me?.name.orEmpty()}" + if (me?.canManageLibrary == true) ", who can manage the library." else ".",
+                style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
+            )
+            Box(Modifier.offset(x = (-50).dp)) {
+                ToggleRow("Use HolyArrs for Discover", "Browse and request through HolyArrs instead of Seerr", st.discoverHolyArrs, first.focusRequester(next)) {
+                    app.settings.update { it.copy(discoverHolyArrs = !it.discoverHolyArrs) }
+                    com.finmax.ui.discover.SeerrRequests.status.clear() // the two services count differently
+                }
+            }
+            if (me?.canManageLibrary == true) Box(Modifier.offset(x = (-50).dp)) {
+                ToggleRow("Offer to delete what you've finished", "After a movie, a season or a show ends. It always asks first", st.offerCleanup) {
+                    app.settings.update { it.copy(offerCleanup = !it.offerCleanup) }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton("Test", { run("Testing…") { "Connected as ${app.holyArrs.discover.version()}" } })
+                PillButton("Sign out", {
+                    run("Signing out…") {
+                        client.signOut()
+                        app.settings.update { it.copy(discoverHolyArrs = false) }
+                        com.finmax.ui.discover.SeerrRequests.status.clear()
+                        signedIn = false; ways = emptySet(); moves++
+                        "Signed out"
+                    }
+                })
+                note()
+            }
+            return@Column
+        }
+        Text(
+            "HolyArrs replaces Sonarr, Radarr, Bazarr and Seerr. It checks your password itself, so finmax asks for it once and doesn't keep it.",
+            style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
+        )
+        FmTextField(url, { url = it; ways = emptySet(); step = null }, "HolyArrs address (e.g. http://192.168.1.20:6262)", (if (ways.isEmpty()) first.focusRequester(next) else first).width(460.dp))
+        if (ways.isEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            PillButton("Continue", {
+                app.settings.update { it.copy(holyArrsUrl = url.trim()) }
+                run("Connecting…") {
+                    ways = client.ways()
+                    picked = 0
+                    moves++
+                    "Found HolyArrs"
+                }
+            }, primary = true)
+            note()
+        } else if (step == null) {
+            val (known, way) = account ?: return@Column
+            if (accounts.size > 1) Box(Modifier.offset(x = (-50).dp)) {
+                ChoiceRow(
+                    "Account", "Who signs in to HolyArrs",
+                    when {
+                        known.isNotEmpty() -> "$known (this profile)"
+                        way == SignInWay.JELLYFIN -> "Another Jellyfin account"
+                        else -> "HolyArrs account"
+                    },
+                ) { picked = (picked + 1) % accounts.size }
+            }
+            if (known.isEmpty()) FmTextField(name, { name = it }, "Name", Modifier.focusRequester(next).width(460.dp))
+            FmTextField(
+                password, { password = it }, if (known.isEmpty()) "Password" else "Jellyfin password for $known",
+                (if (known.isEmpty()) Modifier else Modifier.focusRequester(next)).width(460.dp), password = true, onDone = { signIn() },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton("Sign in", { signIn() }, primary = true)
+                note()
+            }
+        } else {
+            FmTextField(code, { code = it }, "Two-factor code", Modifier.focusRequester(next).width(460.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillButton("Continue", { run("Checking…") { finished(client.enterCode(step!!, code.trim(), device)) } }, primary = true)
+                PillButton("Start again", { step = null; code = ""; status = null; moves++ })
+                note()
+            }
+        }
+    }
 }
 
 @Composable

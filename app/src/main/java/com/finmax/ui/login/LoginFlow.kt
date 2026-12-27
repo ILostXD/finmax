@@ -370,8 +370,15 @@ fun FmTextField(
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     // The field reports "not focused" when it first appears; only a real loss of focus ends editing.
     var hadFocus by remember { mutableStateOf(false) }
+    // Done closes the field for the box again; without this, focus would land on the top bar.
+    var backToBox by remember { mutableStateOf(false) }
     LaunchedEffect(editing) {
         hadFocus = false
+        if (!editing && backToBox) {
+            backToBox = false
+            delay(30)
+            runCatching { boxReq.requestFocus() }
+        }
         if (editing) {
             delay(30)
             runCatching { fieldReq.requestFocus() }
@@ -392,6 +399,7 @@ fun FmTextField(
                 visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onDone = {
+                    backToBox = onDone == null // onDone moves on by itself
                     editing = false
                     onDone?.invoke()
                 }),

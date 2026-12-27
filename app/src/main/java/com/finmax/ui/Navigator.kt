@@ -1,5 +1,7 @@
 package com.finmax.ui
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -50,6 +52,11 @@ class Entry(val route: Route) {
     val holders = HashMap<String, Any>()
     var focusKey: String? = null
     var pendingRestore = false
+    var restores by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    /** Something over the page took the focus and is gone: give it back to where it was. */
+    fun refocus() { pendingRestore = true; restores++ }
 
     fun close() = holders.values.forEach { (it as? AutoCloseable)?.close() }
 }

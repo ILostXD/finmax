@@ -191,6 +191,19 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
     val nav = LocalNav.current
     var tracksOpen by remember { mutableStateOf(false) }
     var playlistOpen by remember { mutableStateOf(false) }
+    var reportOpen by remember { mutableStateOf(false) }
+    val menuOpen = tracksOpen || playlistOpen || reportOpen
+    val entry = com.finmax.ui.LocalEntry.current
+    val scope = rememberCoroutineScope()
+    /** Closes the open menu and gives the focus back to the button that opened it, not to Play. */
+    fun closeMenu(button: String) {
+        tracksOpen = false; playlistOpen = false; reportOpen = false
+        scope.launch {
+            delay(50) // the menu's focus falls to Play as it goes, which would be remembered instead
+            entry.focusKey = button
+            entry.refocus()
+        }
+    }
     val isSeries = item.type == BaseItemKind.SERIES
     val isPlaylist = item.type == BaseItemKind.PLAYLIST
     val isPlayable = item.type in setOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE, BaseItemKind.VIDEO, BaseItemKind.MUSIC_VIDEO)
@@ -201,7 +214,6 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
         else -> item.takeIf { isPlayable }
     }
     val playlistId = item.id.takeIf { isPlaylist }
-    val scope = rememberCoroutineScope()
     val cast = item.people.orEmpty().filter { it.type == PersonKind.ACTOR }.take(24)
 
     val scrolled by remember {
@@ -237,7 +249,7 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
         scope.launch {
             while (true) {
                 // Only once the page is left alone, at the top, with nothing open.
-                while (System.currentTimeMillis() - lastKey < FILM_IDLE_MS || scrolled || tracksOpen || playlistOpen) delay(250)
+                while (System.currentTimeMillis() - lastKey < FILM_IDLE_MS || scrolled || tracksOpen || playlistOpen || reportOpen) delay(250)
                 try {
                     leave.animateTo(1f, androidx.compose.animation.core.tween(1200, easing = androidx.compose.animation.core.FastOutSlowInEasing))
                     break
@@ -257,13 +269,13 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
             false
         },
     ) {
-      Box(Modifier.fillMaxSize().popoverBlur(tracksOpen || playlistOpen, 380.dp)) {
+      Box(Modifier.fillMaxSize().popoverBlur(menuOpen, if (reportOpen) com.finmax.ui.components.ReportWidth else 380.dp)) {
         GlassBackdrop(
             repo.backdrop(item), soft = repo.backdrop(item, 320), dim = dim * (1f - leave.value), clear = leave.value,
             live = true, frost = frost * (1f - leave.value),
             sharp = {
                 AmbientVideo(
-                    item, playing = !scrolled && !tracksOpen && !playlistOpen, fit = leave.value,
+                    item, playing = !scrolled && !menuOpen, fit = leave.value,
                     resumeMs = filmFromMs.takeIf { film },
                     onHandOff = handOff.takeIf { film },
                 )
@@ -284,7 +296,7 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
                     Spacer(Modifier.weight(1f))
                     TitleBlock(item, repo, cast.take(3).mapNotNull { it.name })
                     Spacer(Modifier.height(20.dp))
-                    Actions(item, state, playTarget, isSeries, isPlayable, playlistId, onTracks = { tracksOpen = true }, onPlaylist = { playlistOpen = true }, onEpisodes = {
+                    Actions(item, state, playTarget, isSeries, isPlayable, playlistId, onTracks = { tracksOpen = true }, onPlaylist = { playlistOpen = true }, onReport = { reportOpen = true }, onEpisodes = {
                         scope.launch { state.list.animateScrollToItem(1) }
                     })
                     playTarget?.progress?.let { p ->
@@ -369,12 +381,16 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
         }
       }
         if (tracksOpen) {
-            BackHandler { tracksOpen = false }
-            TrackPicker(item, state, onDone = { tracksOpen = false })
+            BackHandler { closeMenu("tracks") }
+            TrackPicker(item, state, onDone = { closeMenu("tracks") })
         }
         if (playlistOpen) {
-            BackHandler { playlistOpen = false }
-            PlaylistPicker(item, repo, onDone = { playlistOpen = false })
+            BackHandler { closeMenu("playlist") }
+            PlaylistPicker(item, repo, onDone = { closeMenu("playlist") })
+        }
+        if (reportOpen) {
+            val file = item.mediaSources?.let { all -> all.firstOrNull { it.id == state.mediaSourceId } ?: all.firstOrNull() }
+            com.finmax.ui.components.ReportPanel(item, file?.path.takeIf { !isSeries }, null, onClose = { closeMenu("report") })
         }
     }
 }
@@ -494,6 +510,7 @@ private fun Actions(
     playlistId: UUID?,
     onTracks: () -> Unit,
     onPlaylist: () -> Unit,
+    onReport: () -> Unit,
     onEpisodes: () -> Unit,
 ) {
     val nav = LocalNav.current
@@ -537,6 +554,9 @@ private fun Actions(
                 Ic.DoneAll, if (state.played) "Watched" else "Mark watched", { state.togglePlayed() },
                 Modifier.focusMemory("played"), active = state.played,
             )
+        }
+        if (item.type in setOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE, BaseItemKind.SERIES) && FinmaxApp.instance.holyArrs.client.isSignedIn) {
+            IconButton(Ic.Flag, "Report a problem", onReport, Modifier.focusMemory("report"))
         }
     }
 }

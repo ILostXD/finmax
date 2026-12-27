@@ -511,6 +511,12 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         item?.id?.let { app.subtitles.rememberTiming(it, sub.syncKey(), t) }
     }
 
+    /** The subtitle file changed on the server under the same name. */
+    fun reloadCues() {
+        item?.id?.let { app.subtitles.invalidate(it) }
+        loadCues()
+    }
+
     fun nudgeDelay(deltaMs: Long) = applyTiming(timing.copy(offsetMs = timing.offsetMs + deltaMs))
 
     fun clearPreview() {
@@ -578,6 +584,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         val it = item ?: return
         val sessionId = playSessionId
         val sourceId = source?.id
+        val finished = durationMs > 0 && posMs >= durationMs * 0.9 // where Jellyfin counts it as watched
         progressJob?.cancel()
         // Runs on the app scope so it still completes after the screen is gone.
         app.appScope.launch {
@@ -586,6 +593,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
                     PlaybackStopInfo(itemId = it.id, mediaSourceId = sourceId, positionTicks = posMs * TICKS_PER_MS, playSessionId = sessionId, failed = false),
                 )
             }
+            if (finished) app.holyArrs.finished(it)
         }
     }
 

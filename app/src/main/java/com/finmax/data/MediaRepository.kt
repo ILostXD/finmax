@@ -1,5 +1,7 @@
 package com.finmax.data
 
+import com.finmax.holyarrs.HolyArrsCleanup
+import com.finmax.holyarrs.OtherViewer
 import org.jellyfin.sdk.api.client.extensions.playlistsApi
 import org.jellyfin.sdk.api.client.extensions.genresApi
 import org.jellyfin.sdk.api.client.extensions.imageApi
@@ -134,6 +136,33 @@ class MediaRepository(private val session: Session) {
     suspend fun item(id: UUID): BaseItemDto =
         api.itemsApi.getItems(GetItemsRequest(userId = userId, ids = listOf(id), fields = detailFields, enableUserData = true))
             .content.items.firstOrNull() ?: error("Item not found")
+
+    /** TMDB id → item id for every movie and show, keyed like Discover's titles ("movie/603"). */
+    suspend fun tmdbIds(): Map<String, String> = api.itemsApi.getItems(
+        GetItemsRequest(
+            userId = userId, recursive = true, includeItemTypes = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES),
+            fields = listOf(ItemFields.PROVIDER_IDS), enableUserData = false, enableImages = false,
+        ),
+    ).content.items.mapNotNull { i ->
+        i.providerIds?.entries?.firstOrNull { it.key.equals("Tmdb", true) }?.value?.let { "${mediaTypeOf(i.type)}/$it" to i.id.toString() }
+    }.toMap()
+
+    /**
+     * How far everyone else who can see these [items] got (one movie, or episodes of [seriesId]).
+     * Only a Jellyfin administrator may ask that; null for anyone else.
+     */
+    suspend fun otherViewers(items: Set<UUID>, seriesId: UUID?): List<OtherViewer>? = runCatching {
+        api.userApi.getUsers(isDisabled = false).content.filter { it.id != userId }.mapNotNull { u ->
+            val theirs = api.itemsApi.getItems(
+                GetItemsRequest(
+                    userId = u.id, ids = items.takeIf { seriesId == null }, parentId = seriesId, recursive = seriesId != null,
+                    includeItemTypes = listOf(BaseItemKind.EPISODE).takeIf { seriesId != null }, enableUserData = true, enableImages = false,
+                ),
+            ).content.items.filter { it.id in items }
+            if (theirs.isEmpty()) return@mapNotNull null // can't see it at all
+            OtherViewer(u.name.orEmpty(), HolyArrsCleanup.progress(theirs.map { it.userData?.played == true }, theirs.any { (it.userData?.playbackPositionTicks ?: 0) > 0 }))
+        }
+    }.getOrNull()
 
     suspend fun seasons(seriesId: UUID): List<BaseItemDto> =
         api.tvShowsApi.getSeasons(seriesId = seriesId, userId = userId, fields = cardFields, enableUserData = true).content.items

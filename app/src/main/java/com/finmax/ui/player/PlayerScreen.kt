@@ -98,6 +98,7 @@ import com.finmax.playback.PlayRequest
 import com.finmax.playback.PlayerController
 import com.finmax.playback.DisplayModes
 import com.finmax.playback.findActivity
+import com.finmax.subtitles.SubtitleSaver
 import com.finmax.subtitles.SyncAssistant
 import com.finmax.subtitles.isTextSubtitle
 import com.finmax.ui.LocalNav
@@ -107,9 +108,10 @@ import com.finmax.ui.components.PillButton
 import com.finmax.ui.components.episodeLabel
 import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.delay
+import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.MediaSegmentType
 
-enum class Panel { NONE, TRACKS, OPTIONS, SUBTITLES, SPEED, ASSISTANT, LINES, QUEUE }
+enum class Panel { NONE, TRACKS, OPTIONS, SUBTITLES, SPEED, ASSISTANT, LINES, SAVE_TIMING, QUEUE, REPORT }
 
 /** Paused and left alone this long, the controls give way to the title over a darkened picture. */
 private const val REST_MS = 10_000L
@@ -135,6 +137,7 @@ fun PlayerScreen(route: Route.Player) {
         nav.replace(route.copy(mpv = true, startMs = at, audioIndex = pc.audioIndex, subtitleIndex = pc.subtitleIndex ?: -1, mediaSourceId = pc.source?.id))
     }
     val assistant = remember(pc) { SyncAssistant(app, session, pc, scope) }
+    val saver = remember(pc) { SubtitleSaver(app, pc, scope) }
     val settings = app.settings.current
 
     // Arriving from a Home preview (it hands over its playing player): no controls, the picture
@@ -474,6 +477,9 @@ fun PlayerScreen(route: Route.Player) {
 
         if (info) PlaybackInfo(pc, Modifier.align(Alignment.TopStart).padding(32.dp))
 
+        if (panel == Panel.SUBTITLES || panel == Panel.ASSISTANT || panel == Panel.LINES) {
+            LaunchedEffect(pc.item?.id, pc.subtitleIndex) { saver.look() }
+        }
         when (panel) {
             Panel.TRACKS -> TracksPanel(pc)
             Panel.QUEUE -> QueuePanel(pc, session, ::playQueued)
@@ -481,9 +487,11 @@ fun PlayerScreen(route: Route.Player) {
             Panel.SPEED -> TrackPanel("Playback speed", listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { (it * 100).toInt() to "${it}×" }, (pc.speed * 100).toInt()) {
                 pc.changeSpeed(it / 100f); panel = Panel.NONE
             }
-            Panel.SUBTITLES -> SubtitlePanel(pc, settings.subtitleDelayStepMs.toLong(), onAssistant = { panel = Panel.ASSISTANT; assistant.run() }, onLines = { panel = Panel.LINES; controls = false }, onClose = { panel = Panel.NONE })
-            Panel.ASSISTANT -> AssistantPanel(assistant, pc, onApplied = { panel = Panel.NONE })
-            Panel.LINES -> LineSyncPanel(pc, assistant, onDone = { panel = Panel.SUBTITLES })
+            Panel.SUBTITLES -> SubtitlePanel(pc, saver, onSave = { panel = Panel.SAVE_TIMING }, step = settings.subtitleDelayStepMs.toLong(), onAssistant = { panel = Panel.ASSISTANT; assistant.run() }, onLines = { panel = Panel.LINES; controls = false }, onClose = { panel = Panel.NONE })
+            Panel.ASSISTANT -> AssistantPanel(assistant, pc, onApplied = { panel = if (saver.canSave) Panel.SAVE_TIMING else Panel.NONE })
+            Panel.LINES -> LineSyncPanel(pc, assistant, onDone = { panel = if (saver.canSave) Panel.SAVE_TIMING else Panel.SUBTITLES })
+            Panel.SAVE_TIMING -> SaveTimingPanel(pc, saver, onClose = { panel = Panel.NONE })
+            Panel.REPORT -> pc.item?.let { com.finmax.ui.components.ReportPanel(it, pc.source?.path, remember { pc.positionMs }, onClose = { panel = Panel.NONE }) }
             Panel.NONE -> Unit
         }
 
@@ -496,7 +504,7 @@ fun PlayerScreen(route: Route.Player) {
             )
         }
 
-        pc.error?.let { err ->
+        if (panel != Panel.REPORT) pc.error?.let { err ->
             Box(Modifier.fillMaxSize().background(Fm.Bg.copy(alpha = 0.9f)), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("Playback problem", style = MaterialTheme.typography.headlineMedium)
@@ -507,6 +515,7 @@ fun PlayerScreen(route: Route.Player) {
                         PillButton("Try again", {
                             pc.start(PlayRequest(route.itemId, pc.positionMs.takeIf { it > 0 }, pc.source?.id, pc.audioIndex, pc.subtitleIndex ?: -1, forceTranscode = true))
                         }, primary = true, modifier = Modifier.focusRequester(retry))
+                        if (canReport(pc)) PillButton("Report a problem", { panel = Panel.REPORT })
                         PillButton("Back", ::close)
                     }
                 }
@@ -950,6 +959,9 @@ private fun TracksPanel(pc: PlayerController) {
     }
 }
 
+private fun canReport(pc: PlayerController) =
+    pc.item?.type in setOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE) && FinmaxApp.instance.holyArrs.client.isSignedIn
+
 /** The gear: speed, subtitle timing and sync, and the technical playback info. */
 @Composable
 private fun OptionsPanel(pc: PlayerController, onPanel: (Panel) -> Unit, onInfo: () -> Unit) {
@@ -963,6 +975,7 @@ private fun OptionsPanel(pc: PlayerController, onPanel: (Panel) -> Unit, onInfo:
                 { onPanel(Panel.SUBTITLES) }, modifier = Modifier.fillMaxWidth(),
             )
             com.finmax.ui.components.PopoverItem("Playback info", onInfo, modifier = Modifier.fillMaxWidth())
+            if (canReport(pc)) com.finmax.ui.components.PopoverItem("Report a problem…", { onPanel(Panel.REPORT) }, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -1069,7 +1082,7 @@ private fun PlaybackInfo(pc: PlayerController, modifier: Modifier) {
 private val com.finmax.subtitles.Cue.oneLine get() = text.replace('\n', ' ')
 
 @Composable
-private fun SubtitlePanel(pc: PlayerController, step: Long, onAssistant: () -> Unit, onLines: () -> Unit, onClose: () -> Unit) {
+private fun SubtitlePanel(pc: PlayerController, saver: SubtitleSaver, onSave: () -> Unit, step: Long, onAssistant: () -> Unit, onLines: () -> Unit, onClose: () -> Unit) {
     com.finmax.ui.library.SidePanel("Subtitles", width = 390.dp) {
         androidx.compose.foundation.lazy.LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pc.cues != null) {
@@ -1094,6 +1107,14 @@ private fun SubtitlePanel(pc: PlayerController, step: Long, onAssistant: () -> U
                             PillButton("+1 s", { pc.nudgeDelay(1000) })
                         }
                     }
+                }
+                if (saver.canSave || saver.canUndo) item {
+                    com.finmax.ui.components.PopoverItem(if (saver.canSave) "Save for every device…" else "Undo the saved timing…", onSave, modifier = Modifier.fillMaxWidth())
+                } else if (saver.notOurs && !pc.timing.isIdentity) item {
+                    Text(
+                        "This fix stays on this device: HolyArrs only changes subtitle files it saved itself.",
+                        style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, modifier = Modifier.padding(horizontal = 14.dp),
+                    )
                 }
                 item { com.finmax.ui.components.PopoverItem("Fix subtitle sync…", onAssistant, primary = true, modifier = Modifier.fillMaxWidth()) }
                 item { PillButton("Sync to a line…", onLines, modifier = Modifier.fillMaxWidth()) }
@@ -1121,6 +1142,29 @@ private fun SubtitlePanel(pc: PlayerController, step: Long, onAssistant: () -> U
                 ).joinToString(" · ")
                 com.finmax.ui.components.PopoverItem(label, { pc.selectSubtitle(s.index) }, primary = s.index == pc.subtitleIndex, modifier = Modifier.fillMaxWidth())
             }
+        }
+    }
+}
+
+/** Offers to write a timing fix into the subtitle file. Nothing is saved until the second button is pressed. */
+@Composable
+private fun SaveTimingPanel(pc: PlayerController, saver: SubtitleSaver, onClose: () -> Unit) {
+    val first = remember { FocusRequester() }
+    LaunchedEffect(saver.busy) { delay(50); runCatching { first.requestFocus() } }
+    com.finmax.ui.library.SidePanel("Subtitle timing", width = 390.dp) {
+        Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!pc.timing.isIdentity) Text(PlayerController.describe(pc.timing), style = MaterialTheme.typography.headlineSmall, color = Fm.Accent)
+            Text(
+                saver.message ?: "Save this fix in the subtitle file, so it's right on every device? The original stays restorable.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Column(Modifier.padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The same button throughout, so the focus never lands on Save by itself.
+            com.finmax.ui.components.PopoverItem(if (saver.canSave && saver.message == null) "Only on this device" else "Close", onClose, Modifier.fillMaxWidth().focusRequester(first), icon = Ic.Check)
+            saver.busy?.let { Text(it, color = Fm.TextDim, modifier = Modifier.padding(horizontal = 14.dp)) }
+            if (saver.canSave) com.finmax.ui.components.PopoverItem("Save for every device", { saver.save() }, Modifier.fillMaxWidth(), icon = Ic.Subtitles)
+            else if (saver.canUndo) com.finmax.ui.components.PopoverItem("Undo", { saver.undo() }, Modifier.fillMaxWidth(), icon = Ic.Undo)
         }
     }
 }

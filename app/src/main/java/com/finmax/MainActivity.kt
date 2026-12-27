@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import com.finmax.ui.components.popoverBlur
 import com.finmax.ui.LocalEntry
 import com.finmax.ui.LocalNav
 import com.finmax.ui.Navigator
@@ -99,7 +100,10 @@ internal fun MainNavigation(nav: Navigator = remember { Navigator() }) {
     BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
     val activity = androidx.compose.ui.platform.LocalContext.current as? MainActivity
     CompositionLocalProvider(LocalNav provides nav) {
+      // Never over the player: it waits until you leave it, however many episodes that takes.
+      val offer = FinmaxApp.instance.holyArrs.offers.firstOrNull().takeIf { nav.top.route !is Route.Player }
       Box(Modifier.fillMaxSize()) {
+       Box(Modifier.fillMaxSize().popoverBlur(offer != null, com.finmax.ui.components.CleanupWidth)) {
         AnimatedContent(
             targetState = nav.top,
             transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
@@ -127,6 +131,8 @@ internal fun MainNavigation(nav: Navigator = remember { Navigator() }) {
                 }
             }
         }
+       }
+        if (offer != null) key(offer) { com.finmax.ui.components.CleanupPanel(offer) { nav.top.refocus() } }
         if (activity != null) ScreensaverHost(activity, nav)
       }
     }

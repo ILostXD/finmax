@@ -49,6 +49,11 @@ data class AppSettings(
     val homeGenres: Boolean = true,
     val bazarrUrl: String = "",
     val seerrUrl: String = "",
+    val holyArrsUrl: String = "",
+    /** Discover and requests go through HolyArrs instead of Seerr. */
+    val discoverHolyArrs: Boolean = false,
+    /** After the end of a movie, season or show: offer to delete it through HolyArrs. */
+    val offerCleanup: Boolean = true,
     val detailVideo: DetailVideo = DetailVideo.CLIPS,
     val detailVideoSound: Boolean = true,
     /** Home hero: title and buttons on the right over mirrored art (true) or on the left. */
@@ -147,6 +152,9 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
             .putBoolean("hGenres", s.homeGenres)
             .putString("bazarrUrl", s.bazarrUrl)
             .putString("seerrUrl", s.seerrUrl)
+            .putString("holyArrsUrl", s.holyArrsUrl)
+            .putBoolean("discoverHolyArrs", s.discoverHolyArrs)
+            .putBoolean("offerCleanup", s.offerCleanup)
             .putString("detailVideo", s.detailVideo.name)
             .putBoolean("detailVideoSound2", s.detailVideoSound)
             .putBoolean("heroRight", s.heroRight)
@@ -186,6 +194,9 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
             homeGenres = prefs.getBoolean("hGenres", d.homeGenres),
             bazarrUrl = prefs.getString("bazarrUrl", d.bazarrUrl)!!,
             seerrUrl = prefs.getString("seerrUrl", d.seerrUrl)!!,
+            holyArrsUrl = prefs.getString("holyArrsUrl", d.holyArrsUrl)!!,
+            discoverHolyArrs = prefs.getBoolean("discoverHolyArrs", d.discoverHolyArrs),
+            offerCleanup = prefs.getBoolean("offerCleanup", d.offerCleanup),
             detailVideo = runCatching { DetailVideo.valueOf(prefs.getString("detailVideo", d.detailVideo.name)!!) }.getOrDefault(d.detailVideo),
             // v2 key: the default became on, and the old key held the old default.
             detailVideoSound = prefs.getBoolean("detailVideoSound2", d.detailVideoSound),

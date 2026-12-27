@@ -50,7 +50,7 @@ import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.launch
 
 private class SeerrPersonState(id: Int) : ScreenState() {
-    val seerr = FinmaxApp.instance.seerr
+    val seerr = FinmaxApp.instance.discover
     var info by mutableStateOf<SeerrPersonInfo?>(null)
     var titles by mutableStateOf<List<SeerrItem>>(emptyList())
     var focused by mutableStateOf<SeerrItem?>(null)
@@ -107,7 +107,7 @@ fun SeerrPersonScreen(person: SeerrPerson) {
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(Modifier.padding(bottom = 2.dp)) {
-                        Overline(if (state.titles.isEmpty()) "On Seerr" else "On Seerr · ${state.titles.size}")
+                        Overline("On ${state.seerr.label}" + if (state.titles.isEmpty()) "" else " · ${state.titles.size}")
                         com.finmax.ui.components.FocusSwap(state.focused, key = { it?.key }) { f ->
                             Text(
                                 f?.let { listOfNotNull(it.title, it.year).joinToString("  ·  ") } ?: "Movies & shows",

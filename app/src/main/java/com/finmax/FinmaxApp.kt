@@ -39,6 +39,10 @@ open class FinmaxApp : Application(), SingletonImageLoader.Factory {
     lateinit var subtitles: SubtitleSources private set
     lateinit var bazarr: BazarrClient private set
     lateinit var seerr: com.finmax.data.SeerrClient private set
+    lateinit var holyArrs: com.finmax.data.HolyArrs private set
+
+    /** The service behind Discover and requests: Seerr unless the user chose HolyArrs. */
+    val discover: com.finmax.data.DiscoverSource get() = if (settings.current.discoverHolyArrs) holyArrs.discover else seerr
 
     /** Survives screen disposal; used for final progress reports and other fire-and-forget calls. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -77,6 +81,7 @@ open class FinmaxApp : Application(), SingletonImageLoader.Factory {
         subtitles = SubtitleSources(this, http)
         bazarr = BazarrClient(http, settings)
         seerr = com.finmax.data.SeerrClient(http, settings)
+        holyArrs = com.finmax.data.HolyArrs(http, settings, secure, sessions) { repo }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)

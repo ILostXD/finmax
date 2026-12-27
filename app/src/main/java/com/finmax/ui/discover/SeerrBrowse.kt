@@ -92,7 +92,7 @@ private class PagedGrid : ScreenState() {
 /** Seerr search: the Search page's keyboard on the left, posters on the right; trending until you type. */
 @Composable
 fun SeerrSearchScreen() {
-    val seerr = FinmaxApp.instance.seerr
+    val seerr = FinmaxApp.instance.discover
     val state = entryState("seerrSearch") { PagedGrid().apply { reset({ seerr.trending(it) }) } }
     val q = entryState("seerrQuery") { QueryHolder() }
     // Plain black: a backdrop changing behind the keyboard while typing was distracting.
@@ -103,7 +103,7 @@ fun SeerrSearchScreen() {
                 SearchKeyboard(q.text, { t ->
                     q.text = t
                     if (t.isBlank()) state.reset({ seerr.trending(it) })
-                    else state.reset({ seerr.search(t.trim(), it) }, debounceMs = 400, emptyText = "Nothing on Seerr for \"$t\".")
+                    else state.reset({ seerr.search(t.trim(), it) }, debounceMs = 400, emptyText = "Nothing on ${seerr.label} for \"$t\".")
                 }, "Search movies & shows")
                 Grid(state, if (q.text.isBlank()) "Trending now" else "Results", Modifier.weight(1f), takeFocus = false)
             }
@@ -116,7 +116,7 @@ private class QueryHolder { var text by mutableStateOf("") }
 /** Every title in one genre, as a poster grid that keeps loading as you go down. */
 @Composable
 fun SeerrGenreScreen(genre: SeerrGenre) {
-    val seerr = FinmaxApp.instance.seerr
+    val seerr = FinmaxApp.instance.discover
     val state = entryState("seerrGenre/${genre.mediaType}/${genre.id}") { PagedGrid().apply { reset({ seerr.genre(genre, it) }) } }
     Box(Modifier.fillMaxSize()) {
         Backdrop(state.focused)

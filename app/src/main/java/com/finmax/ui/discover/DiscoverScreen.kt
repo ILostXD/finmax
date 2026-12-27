@@ -137,7 +137,7 @@ internal class DiscoverRow(
 }
 
 private class DiscoverState : ScreenState() {
-    val seerr = FinmaxApp.instance.seerr
+    val seerr = FinmaxApp.instance.discover
     val rows = mutableStateListOf<DiscoverRow>()
     var hero by mutableStateOf<List<SeerrItem>>(emptyList())
     var index by mutableIntStateOf(0)
@@ -218,13 +218,16 @@ fun DiscoverScreen() {
             com.finmax.ui.components.BrandBackdrop()
             Column {
                 TopBar(Route.Discover)
+                val holyArrs = FinmaxApp.instance.settings.current.discoverHolyArrs
                 MessagePanel(
-                    "Discover needs Seerr",
-                    "Connect Jellyseerr or Overseerr to see what's trending and request titles that aren't in your library.",
+                    if (holyArrs) "Sign in to HolyArrs" else "Discover needs Seerr",
+                    if (holyArrs) "Discover is set to use HolyArrs, and you aren't signed in."
+                    else "Connect Jellyseerr or Overseerr to see what's trending and request titles that aren't in your library.",
                     Modifier.padding(top = 60.dp),
                     actionLabel = "Set up in Settings",
                     onAction = {
-                        com.finmax.ui.settings.SettingsLink.section = com.finmax.ui.settings.Section.DISCOVER
+                        com.finmax.ui.settings.SettingsLink.section =
+                            if (holyArrs) com.finmax.ui.settings.Section.HOLYARRS else com.finmax.ui.settings.Section.DISCOVER
                         nav.tab(Route.Settings)
                     },
                 )
@@ -317,7 +320,7 @@ fun DiscoverScreen() {
             Spacer(Modifier.height(18.dp))
             HeroDots(state.index, state.hero.size, { dwell.value }, Modifier.padding(start = 6.dp))
         } else if (state.error != null) {
-            MessagePanel("Seerr isn't answering", state.error!!, Modifier.align(Alignment.Center), actionLabel = "Try again", onAction = { state.refresh() })
+            MessagePanel("${state.seerr.label} isn't answering", state.error!!, Modifier.align(Alignment.Center), actionLabel = "Try again", onAction = { state.refresh() })
         }
 
         // ---- What the focused card is, above the rows ----

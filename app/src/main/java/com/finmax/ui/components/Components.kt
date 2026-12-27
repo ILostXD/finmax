@@ -137,7 +137,7 @@ val NoAutoScroll = object : androidx.compose.foundation.gestures.BringIntoViewSp
 fun Modifier.focusMemory(key: String, initial: Boolean = false): Modifier {
     val entry = LocalEntry.current
     val req = remember { FocusRequester() }
-    LaunchedEffect(key) {
+    LaunchedEffect(key, entry.restores) {
         val restore = entry.pendingRestore && entry.focusKey == key
         val first = initial && entry.focusKey == null
         if (restore || first) {

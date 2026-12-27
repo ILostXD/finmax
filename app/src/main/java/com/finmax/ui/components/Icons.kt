@@ -17,6 +17,8 @@ object Ic {
     val Check: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_check)
     val CheckCircle: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_circle_check)
     val Delete: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_trash_2)
+    val Flag: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_flag)
+    val Undo: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_undo_2)
     val DoneAll: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_check_check)
     val Filter: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_list_filter)
     val Logout: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_log_out)

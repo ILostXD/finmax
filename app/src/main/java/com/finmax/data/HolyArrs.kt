@@ -1,0 +1,125 @@
+package com.finmax.data
+
+import androidx.compose.runtime.mutableStateListOf
+import com.finmax.holyarrs.CleanupOffer
+import com.finmax.holyarrs.CleanupScope
+import com.finmax.holyarrs.Copy
+import com.finmax.holyarrs.HolyArrsBadCopy
+import com.finmax.holyarrs.HolyArrsCleanup
+import com.finmax.holyarrs.HolyArrsClient
+import com.finmax.holyarrs.HolyArrsDiscover
+import com.finmax.holyarrs.HolyArrsSubtitles
+import com.finmax.holyarrs.HttpPort
+import com.finmax.holyarrs.HttpReply
+import com.finmax.holyarrs.MediaFile
+import com.finmax.holyarrs.SecretPort
+import com.finmax.holyarrs.SubtitleFile
+import com.finmax.holyarrs.WatchedEpisode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.jellyfin.sdk.model.api.BaseItemDto
+import org.jellyfin.sdk.model.api.BaseItemKind
+
+/** The Android side of HolyArrs: OkHttp, the encrypted store, and Jellyfin's list of what is here. */
+class HolyArrs(http: OkHttpClient, private val settings: SettingsStore, secure: SecureStore, private val sessions: SessionManager, private val repo: () -> MediaRepository) {
+    // A redirect to another address would carry the sign-in along.
+    private val http = http.newBuilder().followRedirects(false).build()
+
+    val client = HolyArrsClient(
+        HttpPort { call ->
+            withContext(Dispatchers.IO) {
+                val body = call.body?.toRequestBody("application/json".toMediaType())
+                    ?: ByteArray(0).toRequestBody().takeIf { call.method == "POST" || call.method == "PUT" }
+                val req = Request.Builder().url(call.url).method(call.method, body)
+                call.headers.forEach { (k, v) -> req.header(k, v) }
+                this@HolyArrs.http.newCall(req.build()).execute().use { HttpReply(it.code, it.body?.string().orEmpty(), it.headers("Set-Cookie")) }
+            }
+        },
+        // One sign-in per finmax profile: nobody asks for or deletes titles as someone else.
+        object : SecretPort {
+            private fun key(name: String) = "$name/${sessions.session.value?.user?.userId.orEmpty()}"
+            override fun get(name: String) = secure.get(key(name))
+            override fun put(name: String, value: String?) = secure.put(key(name), value)
+        },
+    ) { settings.current.holyArrsUrl }
+
+    val discover = HolyArrsDiscover(client, { settings.current.discoverHolyArrs }, ::library)
+
+    private val cleanup = HolyArrsCleanup(client)
+
+    /** Offers waiting to be shown, once the player is closed. */
+    val offers = mutableStateListOf<CleanupOffer>()
+
+    /** [item] was just watched to its end: work out whether there is something to offer. */
+    suspend fun finished(item: BaseItemDto) {
+        if (!settings.current.offerCleanup || !canManage) return
+        runCatching {
+            val r = repo()
+            val offer = if (item.type == BaseItemKind.MOVIE) {
+                cleanup.offer(true, item.tmdb() ?: return, CleanupScope(null), item.files(), r.otherViewers(setOf(item.id), null))
+            } else if (item.type == BaseItemKind.EPISODE) {
+                val show = r.item(item.seriesId ?: return)
+                val all = r.episodes(show.id)
+                val scope = HolyArrsCleanup.completed(
+                    all.map { WatchedEpisode(it.parentIndexNumber ?: 0, it.indexNumber ?: 0, it.id == item.id || it.userData?.played == true) },
+                    item.parentIndexNumber ?: return, item.indexNumber ?: return, showEnded = show.status == "Ended",
+                ) ?: return
+                val gone = all.filter { scope.season == null || it.parentIndexNumber == scope.season }
+                val regular = gone.filter { (it.parentIndexNumber ?: 0) > 0 }.map { it.id }.toSet()
+                cleanup.offer(false, show.tmdb() ?: return, scope, gone.flatMap { it.files() }, r.otherViewers(regular, show.id))
+            } else null
+            if (offer != null) withContext(Dispatchers.Main) {
+                if (offers.none { it.titleId == offer.titleId && it.scope == offer.scope }) offers += offer
+            }
+        }.onFailure { android.util.Log.w("FINMAX", "clean-up offer", it) } // never worth interrupting anyone for
+    }
+
+    /** Returns what [restore] needs to undo it. */
+    suspend fun delete(offer: CleanupOffer): List<Int> = cleanup.delete(offer).also { lock.withLock { known = null } }
+
+    suspend fun restore(ids: List<Int>) { cleanup.restore(ids); lock.withLock { known = null } }
+
+    val subtitles = HolyArrsSubtitles(client)
+
+    /** The file behind [item]'s external subtitle at [path]; null when this person can't change it or HolyArrs doesn't know it. */
+    suspend fun subtitleFile(item: BaseItemDto, path: String): SubtitleFile? {
+        if (!canManage) return null
+        val movie = item.type == BaseItemKind.MOVIE
+        val title = if (movie) item else repo().item(item.seriesId ?: return null)
+        return subtitles.find(movie, title.tmdb() ?: return null, path)
+    }
+
+    val badCopy = HolyArrsBadCopy(client)
+
+    /** Library work: needs the role, and a sign-in that is still good for it. */
+    val canManage get() = client.hasSession && client.account?.canManageLibrary == true
+
+    /** What HolyArrs knows about the file of [item] at [path]; null when it doesn't have the title. */
+    suspend fun copyOf(item: BaseItemDto, path: String?): Copy? {
+        val movie = item.type == BaseItemKind.MOVIE
+        val title = if (item.type == BaseItemKind.EPISODE) repo().item(item.seriesId ?: return null) else item
+        return badCopy.find(movie, title.tmdb() ?: return null, item.parentIndexNumber.takeIf { !movie }, item.indexNumber.takeIf { item.type == BaseItemKind.EPISODE }, path)
+    }
+
+    private fun BaseItemDto.tmdb() = providerIds?.entries?.firstOrNull { it.key.equals("Tmdb", true) }?.value?.toIntOrNull()
+    private fun BaseItemDto.files() = mediaSources.orEmpty().map { MediaFile(it.path, it.size ?: 0) }
+
+    private val lock = Mutex()
+    private var known: Triple<MediaRepository, Long, Map<String, String>>? = null
+
+    /** "movie/603" / "tv/1399" (TMDB ids) → Jellyfin item id, for everything this profile can see. */
+    private suspend fun library(): Map<String, String> = lock.withLock {
+        val r = repo()
+        val now = System.currentTimeMillis()
+        known?.let { (of, at, map) -> if (of === r && now - at < 5 * 60_000) return@withLock map }
+        r.tmdbIds().also { known = Triple(r, now, it) }
+    }
+}
+
+internal fun mediaTypeOf(kind: BaseItemKind) = if (kind == BaseItemKind.SERIES) "tv" else "movie"

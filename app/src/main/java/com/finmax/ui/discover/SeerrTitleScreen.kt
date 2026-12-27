@@ -76,7 +76,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
-    val seerr = FinmaxApp.instance.seerr
+    val seerr = FinmaxApp.instance.discover
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     var details by remember { mutableStateOf<SeerrDetails?>(null) }
@@ -207,7 +207,7 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
                                         if (status == 4 && !item.isMovie) GhostButton("Request more", { asking = true }, icon = Ic.Add)
                                     }
                                 }
-                                val note = error ?: "Waiting for approval in Seerr.".takeIf { status == 2 }
+                                val note = error ?: "Waiting for approval in ${seerr.label}.".takeIf { status == 2 }
                                 note?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (error != null) Fm.Error else Fm.TextDim) }
                             }
                         }
@@ -272,7 +272,7 @@ private fun PersonCard(p: SeerrPerson, onClick: () -> Unit) {
  */
 @Composable
 private fun RequestPanel(item: SeerrItem, d: SeerrDetails?, onCancel: () -> Unit, onDone: (Int?) -> Unit) {
-    val seerr = FinmaxApp.instance.seerr
+    val seerr = FinmaxApp.instance.discover
     val scope = rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
