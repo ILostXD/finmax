@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -39,11 +40,11 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.finmax.FinmaxApp
 import com.finmax.R
+import com.finmax.ui.Device
 import com.finmax.ui.LocalNav
 import com.finmax.ui.Route
 import com.finmax.ui.theme.Fm
@@ -54,7 +55,7 @@ fun Wordmark(height: Dp = 22.dp, modifier: Modifier = Modifier) {
     Image(painterResource(R.drawable.finmax_wordmark_frost), contentDescription = "finmax", modifier = modifier.height(height))
 }
 
-private val tabs = listOf(
+internal val tabs = listOf(
     Route.Home to "Home",
     Route.Movies to "Movies",
     Route.Shows to "Shows",
@@ -66,8 +67,23 @@ private val tabs = listOf(
 @Composable
 fun TopBar(current: Route.Tab, modifier: Modifier = Modifier) {
     val nav = LocalNav.current
+    // Tabs glide sideways; the bar they share stays where it is.
+    val shift = LocalPageShift.current
+    @Suppress("NAME_SHADOWING") val modifier = modifier.graphicsLayer { translationX = -shift() }
+    if (Device.bottomTabs) {
+        // The tabs are at the bottom edge (TouchFrame): only the wordmark and the round actions stay up here.
+        Row(
+            modifier.fillMaxWidth().padding(start = Fm.SafeH, end = Fm.SafeH - 4.dp, top = Device.top + 8.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Wordmark(20.dp)
+            Spacer(Modifier.weight(1f))
+            BarActions(current, nav)
+        }
+        return
+    }
     // Top padding puts the wordmark's centre where the details page has it.
-    Box(modifier.fillMaxWidth().padding(start = Fm.SafeH, end = Fm.SafeH, top = TopBarTop, bottom = 6.dp)) {
+    Box(modifier.fillMaxWidth().padding(start = Fm.SafeH, end = Fm.SafeH, top = if (Device.touch) Device.top + 8.dp else TopBarTop, bottom = 6.dp)) {
         Wordmark(20.dp, Modifier.align(Alignment.CenterStart).offset(y = -LogoLift))
         Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
             tabs.forEach { (route, label) ->
@@ -75,23 +91,28 @@ fun TopBar(current: Route.Tab, modifier: Modifier = Modifier) {
             }
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(Ic.Search, "Search", { nav.tab(Route.Search) }, active = current == Route.Search, size = TabHeight)
-            Spacer(Modifier.width(10.dp))
-            Box {
-                IconButton(Ic.Settings, "Settings", { nav.tab(Route.Settings) }, active = current == Route.Settings, size = TabHeight)
-                // An app update is waiting (Settings → About & updates).
-                if (com.finmax.update.Updater.available != null) {
-                    Box(Modifier.align(Alignment.TopEnd).size(9.dp).background(Fm.Accent, CircleShape))
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Avatar { nav.push(Route.Profiles) }
+            BarActions(current, nav)
         }
     }
 }
 
 @Composable
-private fun TabItem(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun BarActions(current: Route.Tab, nav: com.finmax.ui.Navigator) {
+    IconButton(Ic.Search, "Search", { nav.tab(Route.Search) }, active = current == Route.Search, size = TabHeight)
+    Spacer(Modifier.width(10.dp))
+    Box {
+        IconButton(Ic.Settings, "Settings", { nav.tab(Route.Settings) }, active = current == Route.Settings, size = TabHeight)
+        // An app update is waiting (Settings → About & updates).
+        if (com.finmax.update.Updater.available != null) {
+            Box(Modifier.align(Alignment.TopEnd).size(9.dp).background(Fm.Accent, CircleShape))
+        }
+    }
+    Spacer(Modifier.width(10.dp))
+    Avatar { nav.push(Route.Profiles) }
+}
+
+@Composable
+internal fun TabItem(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = ClickableSurfaceDefaults.shape(ButtonShape),
@@ -103,8 +124,8 @@ private fun TabItem(label: String, selected: Boolean, onClick: () -> Unit) {
             pressedContainerColor = Fm.Focus,
             pressedContentColor = Fm.OnFocus,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
-        modifier = Modifier.padding(horizontal = 2.dp),
+        focusedScale = 1.05f,
+        modifier = modifier.padding(horizontal = 2.dp),
     ) {
         // The selected marker is drawn over the bottom padding, so it never shifts the label off centre.
         Box(contentAlignment = Alignment.Center) {
@@ -127,7 +148,7 @@ val TopBarTop = 20.dp
 val LogoLift = 2.dp
 
 /** A tab pill's height (label plus its padding); the bar's round actions match it. */
-private val TabHeight = 38.dp
+internal val TabHeight get() = if (Device.touch) 44.dp else 38.dp
 
 /** The picture fills the circle (no grey ring); focus draws a white ring inside it, so it never grows. */
 @Composable
@@ -138,7 +159,7 @@ private fun Avatar(onClick: () -> Unit) {
         onClick = onClick,
         shape = ClickableSurfaceDefaults.shape(CircleShape),
         colors = ClickableSurfaceDefaults.colors(containerColor = Fm.SurfaceHigh, focusedContainerColor = Fm.SurfaceHigh, pressedContainerColor = Fm.SurfaceHigh),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
+        focusedScale = 1f,
         modifier = Modifier.onFocusChanged { focused = it.isFocused },
     ) {
         Box(Modifier.size(TabHeight).clip(CircleShape), contentAlignment = Alignment.Center) {
@@ -176,7 +197,7 @@ fun Badge(text: String, modifier: Modifier = Modifier) {
         style = MaterialTheme.typography.labelSmall,
         letterSpacing = 0.8.sp,
         color = Fm.TextDim,
-        modifier = modifier.clip(CircleShape).border(1.dp, Fm.Mist.copy(alpha = 0.3f), CircleShape).padding(horizontal = 7.dp, vertical = 1.dp),
+        modifier = modifier.clip(CircleShape).border(1.dp, Fm.Mist.copy(alpha = 0.3f), CircleShape).padding(horizontal = 10.dp, vertical = 3.dp),
     )
 }
 

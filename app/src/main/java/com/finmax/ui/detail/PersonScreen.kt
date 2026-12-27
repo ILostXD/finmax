@@ -47,6 +47,7 @@ import com.finmax.ui.components.Overline
 import com.finmax.ui.components.ScreenState
 import com.finmax.ui.components.Wordmark
 import com.finmax.ui.components.focusMemory
+import com.finmax.ui.components.scrolled
 import com.finmax.ui.components.holdUpStaysInside
 import com.finmax.ui.entryState
 import com.finmax.ui.home.open
@@ -87,50 +88,67 @@ fun PersonScreen(id: UUID) {
     (state.person.value as? Load.Failed)?.let { ErrorPanel(it.message, { }); return }
 
     Box(Modifier.fillMaxSize().background(Fm.Bg)) {
-        Row(Modifier.fillMaxSize().padding(start = Fm.SafeH, top = Fm.SafeV)) {
-            Column(Modifier.width(280.dp).fillMaxHeight().padding(bottom = Fm.SafeV)) {
+        val photo = @Composable {
+            Box(Modifier.width(if (com.finmax.ui.Device.narrow) 112.dp else 170.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)).background(Fm.Surface)) {
+                person?.let { p ->
+                    repo.personImage(p.id, p.imageTags?.get(org.jellyfin.sdk.model.api.ImageType.PRIMARY), 500)?.let {
+                        AsyncImage(it, p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+        val facts = @Composable {
+            Text(person?.name ?: "", style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            person?.premiereDate?.let { born ->
+                val place = person.productionLocations?.firstOrNull()
+                val died = person.endDate
+                val age = java.time.Period.between(born.toLocalDate(), (died ?: java.time.LocalDateTime.now()).toLocalDate()).years
+                Spacer(Modifier.height(8.dp))
+                Overline(if (died != null) "Lived" else "Born")
+                Text(
+                    listOfNotNull(
+                        born.format(dateFormat) + (died?.let { " – " + it.format(dateFormat) } ?: ""),
+                        "age $age",
+                    ).joinToString("  ·  "),
+                    style = MaterialTheme.typography.bodySmall, color = Fm.Text,
+                )
+                place?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Fm.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+            person?.overview?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    it, style = MaterialTheme.typography.bodySmall, color = Fm.TextDim, maxLines = if (com.finmax.ui.Device.touch) 14 else 7, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+        }
+        val touch = com.finmax.ui.Device.touch
+        val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        Row(Modifier.fillMaxSize().padding(start = if (touch) 0.dp else Fm.SafeH, top = if (touch) 0.dp else Fm.SafeV)) {
+            if (!touch) Column(Modifier.width(280.dp).fillMaxHeight().padding(bottom = Fm.SafeV)) {
                 Row(Modifier.height(24.dp), verticalAlignment = Alignment.CenterVertically) {
                     Wordmark(20.dp, Modifier.padding(bottom = com.finmax.ui.components.LogoLift))
                 }
                 Spacer(Modifier.height(22.dp))
-                Box(Modifier.width(170.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)).background(Fm.Surface)) {
-                    person?.let { p ->
-                        repo.personImage(p.id, p.imageTags?.get(org.jellyfin.sdk.model.api.ImageType.PRIMARY), 500)?.let {
-                            AsyncImage(it, p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        }
-                    }
-                }
+                photo()
                 Spacer(Modifier.height(16.dp))
-                Text(person?.name ?: "", style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                person?.premiereDate?.let { born ->
-                    val place = person.productionLocations?.firstOrNull()
-                    val died = person.endDate
-                    val age = java.time.Period.between(born.toLocalDate(), (died ?: java.time.LocalDateTime.now()).toLocalDate()).years
-                    Spacer(Modifier.height(8.dp))
-                    Overline(if (died != null) "Lived" else "Born")
-                    Text(
-                        listOfNotNull(
-                            born.format(dateFormat) + (died?.let { " – " + it.format(dateFormat) } ?: ""),
-                            "age $age",
-                        ).joinToString("  ·  "),
-                        style = MaterialTheme.typography.bodySmall, color = Fm.Text,
-                    )
-                    place?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Fm.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                }
-                person?.overview?.takeIf { it.isNotBlank() }?.let {
-                    Text(
-                        it, style = MaterialTheme.typography.bodySmall, color = Fm.TextDim, maxLines = 7, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
-                }
+                facts()
             }
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(118.dp),
-                contentPadding = PaddingValues(start = 36.dp, end = Fm.SafeH, top = 4.dp, bottom = 48.dp),
+                state = grid,
+                columns = GridCells.Adaptive(com.finmax.ui.components.posterMin(118.dp)),
+                contentPadding = PaddingValues(start = if (touch) Fm.SafeH else 36.dp, end = Fm.SafeH, top = if (touch) com.finmax.ui.components.TouchBarHeight + 4.dp else 4.dp, bottom = 48.dp + com.finmax.ui.Device.bottom),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.weight(1f).holdUpStaysInside(),
             ) {
+                if (touch) item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.padding(bottom = 14.dp)) {
+                        Row {
+                            photo()
+                            Column(Modifier.padding(start = 18.dp).weight(1f)) { facts() }
+                        }
+                    }
+                }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(Modifier.padding(bottom = 2.dp)) {
                         Overline(if (state.titles.isEmpty()) "In your library" else "In your library · ${state.titles.size}")
@@ -152,5 +170,6 @@ fun PersonScreen(id: UUID) {
                 }
             }
         }
+        if (touch) com.finmax.ui.components.BackBar { grid.scrolled() }
     }
 }

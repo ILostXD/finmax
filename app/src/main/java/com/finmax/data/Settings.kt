@@ -7,6 +7,19 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class SegmentAction { ASK, AUTO, OFF }
 
+/** The main button on a title's page. */
+enum class PlayStyle(val label: String, val about: String) {
+    ROUND("Round", "Only the icon, in a bigger circle"),
+    TEXT("With text", "Says Play or Resume beside the icon"),
+}
+
+/** How a phone's tabs sit at the bottom edge. */
+enum class TabBar(val label: String, val about: String) {
+    SOLID("Solid", "Tabs on a black bar"),
+    CLEAR("See-through", "Tabs on a gradient the page fades into"),
+    PILL("Floating pill", "Tabs on a glass pill above the page"),
+}
+
 /** Shadow under subtitle text (without the background box). */
 enum class SubShadow(val label: String) {
     NONE("None"),
@@ -71,6 +84,12 @@ data class AppSettings(
     val homeHidden: Set<String> = emptySet(),
     val playerEngine: PlayerEngine = PlayerEngine.AUTO,
     val subtitleShadow: SubShadow = SubShadow.SOFT,
+    val tabBar: TabBar = TabBar.SOLID,
+    val playStyle: PlayStyle = PlayStyle.ROUND,
+    /** Opening finmax starts at "Who's watching?" instead of the last profile's Home. */
+    val askProfile: Boolean = false,
+    /** The first-time setup has been seen (or finmax was in use before it existed). */
+    val setupDone: Boolean = false,
 ) {
     /** Whether a Home row group ([HomeRows] key) is shown. */
     fun rowOn(k: String) = when (k) {
@@ -160,6 +179,10 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
             .putBoolean("heroRight", s.heroRight)
             .putBoolean("matchFps", s.matchFrameRate)
             .putBoolean("hMerge", s.homeMerge)
+            .putString("tabBar", s.tabBar.name)
+            .putString("playStyle", s.playStyle.name)
+            .putBoolean("askProfile", s.askProfile)
+            .putBoolean("setupDone", s.setupDone)
             .putBoolean("hPlaylists", s.homePlaylists)
             .putString("hOrder", s.homeOrder.joinToString(","))
             .putInt("saverMin", s.screensaverMin)
@@ -203,6 +226,10 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
             heroRight = prefs.getBoolean("heroRight", d.heroRight),
             matchFrameRate = prefs.getBoolean("matchFps", d.matchFrameRate),
             homeMerge = prefs.getBoolean("hMerge", d.homeMerge),
+            tabBar = runCatching { TabBar.valueOf(prefs.getString("tabBar", d.tabBar.name)!!) }.getOrDefault(d.tabBar),
+            playStyle = runCatching { PlayStyle.valueOf(prefs.getString("playStyle", d.playStyle.name)!!) }.getOrDefault(d.playStyle),
+            askProfile = prefs.getBoolean("askProfile", d.askProfile),
+            setupDone = prefs.getBoolean("setupDone", d.setupDone),
             homePlaylists = prefs.getBoolean("hPlaylists", d.homePlaylists),
             homeOrder = HomeRows.normalized(prefs.getString("hOrder", null)?.split(',') ?: d.homeOrder),
             screensaverMin = prefs.getInt("saverMin", d.screensaverMin),

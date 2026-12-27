@@ -32,20 +32,20 @@ import com.finmax.ui.LocalNav
 import com.finmax.ui.Route
 import com.finmax.ui.components.GlassBackdrop
 import com.finmax.ui.components.ScreenState
-import com.finmax.ui.components.TopBar
+import com.finmax.ui.components.BarPage
 import com.finmax.ui.components.focusMemory
 import com.finmax.ui.components.friendlyError
 import com.finmax.ui.components.holdUpStaysInside
+import com.finmax.ui.components.scrolled
 import com.finmax.ui.entryState
 import com.finmax.ui.home.BigTitle
-import com.finmax.ui.search.SearchKeyboard
 import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** A paged Seerr list for a grid: [more] fetches the next page; a new [reset] drops the old one. */
-private class PagedGrid : ScreenState() {
+internal class PagedGrid : ScreenState() {
     val items = mutableStateListOf<SeerrItem>()
     val grid = LazyGridState()
     var message by mutableStateOf<String?>(null)
@@ -60,12 +60,11 @@ private class PagedGrid : ScreenState() {
         load = newLoad
         page = 0
         hasMore = newLoad != null
-        items.clear()
         message = null
-        if (newLoad == null) return
+        if (newLoad == null) { items.clear(); return }
         job = scope.launch {
             delay(debounceMs)
-            fetch()
+            fetch() // the old list stays up until the new one is here
             if (items.isEmpty() && message == null) message = emptyText
             runCatching { grid.scrollToItem(0) }
         }
@@ -80,38 +79,15 @@ private class PagedGrid : ScreenState() {
         val l = load ?: return
         runCatching { l(page + 1) }
             .onSuccess { p ->
+                if (page == 0) items.clear()
                 page++
                 hasMore = p.hasMore
                 val seen = items.map { it.key }.toHashSet()
                 items += p.items.filter { seen.add(it.key) }
             }
-            .onFailure { hasMore = false; message = friendlyError(it) }
+            .onFailure { if (page == 0) items.clear(); hasMore = false; message = friendlyError(it) }
     }
 }
-
-/** Seerr search: the Search page's keyboard on the left, posters on the right; trending until you type. */
-@Composable
-fun SeerrSearchScreen() {
-    val seerr = FinmaxApp.instance.discover
-    val state = entryState("seerrSearch") { PagedGrid().apply { reset({ seerr.trending(it) }) } }
-    val q = entryState("seerrQuery") { QueryHolder() }
-    // Plain black: a backdrop changing behind the keyboard while typing was distracting.
-    Box(Modifier.fillMaxSize().background(Fm.Bg)) {
-        Column(Modifier.fillMaxSize()) {
-            TopBar(Route.Discover)
-            Row(Modifier.fillMaxSize().padding(start = Fm.SafeH, top = 8.dp).holdUpStaysInside()) {
-                SearchKeyboard(q.text, { t ->
-                    q.text = t
-                    if (t.isBlank()) state.reset({ seerr.trending(it) })
-                    else state.reset({ seerr.search(t.trim(), it) }, debounceMs = 400, emptyText = "Nothing on ${seerr.label} for \"$t\".")
-                }, "Search movies & shows")
-                Grid(state, if (q.text.isBlank()) "Trending now" else "Results", Modifier.weight(1f), takeFocus = false)
-            }
-        }
-    }
-}
-
-private class QueryHolder { var text by mutableStateOf("") }
 
 /** Every title in one genre, as a poster grid that keeps loading as you go down. */
 @Composable
@@ -120,12 +96,10 @@ fun SeerrGenreScreen(genre: SeerrGenre) {
     val state = entryState("seerrGenre/${genre.mediaType}/${genre.id}") { PagedGrid().apply { reset({ seerr.genre(genre, it) }) } }
     Box(Modifier.fillMaxSize()) {
         Backdrop(state.focused)
-        Column(Modifier.fillMaxSize()) {
-            TopBar(Route.Discover)
+        BarPage(Route.Discover, { state.grid.scrolled() }) { top ->
             Grid(
                 state, "${genre.name} · ${if (genre.mediaType == "movie") "Movies" else "Shows"}",
-                Modifier.padding(start = Fm.SafeH - 32.dp).holdUpStaysInside(),
-                big = true,
+                Modifier.padding(start = if (com.finmax.ui.Device.touch) 0.dp else Fm.SafeH - 32.dp).holdUpStaysInside(), top,
             )
         }
     }
@@ -141,30 +115,27 @@ private fun Backdrop(item: SeerrItem?) {
 }
 
 @Composable
-private fun Grid(state: PagedGrid, title: String, modifier: Modifier, big: Boolean = false, takeFocus: Boolean = true) {
+private fun Grid(state: PagedGrid, title: String, modifier: Modifier, top: androidx.compose.ui.unit.Dp) {
     val nav = LocalNav.current
     LazyVerticalGrid(
         state = state.grid,
-        columns = GridCells.Adaptive(132.dp),
-        contentPadding = PaddingValues(start = 32.dp, end = Fm.SafeH, bottom = 60.dp),
+        columns = GridCells.Adaptive(com.finmax.ui.components.posterMin(132.dp)),
+        contentPadding = PaddingValues(start = if (com.finmax.ui.Device.touch) Fm.SafeH else 32.dp, end = Fm.SafeH, top = top, bottom = 60.dp + com.finmax.ui.Device.bottom),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = modifier,
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(Modifier.padding(bottom = 4.dp)) {
-                if (big) BigTitle(title, maxLines = 1) else Text(title, style = MaterialTheme.typography.titleLarge)
-                com.finmax.ui.components.FocusSwap(state.focused, key = { it?.key }) { f ->
-                    Text(f?.let { listOfNotNull(it.title, it.year).joinToString("  ·  ") } ?: "", style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, maxLines = 1)
-                }
-            }
+            Box(Modifier.padding(bottom = 8.dp)) { BigTitle(title, maxLines = 1) }
         }
         state.message?.let { m ->
             item(span = { GridItemSpan(maxLineSpan) }) { Text(m, style = MaterialTheme.typography.bodyLarge, color = Fm.TextDim) }
         }
         itemsIndexed(state.items, key = { _, it -> it.key }) { i, item ->
+            // By finger nothing takes focus: the last cards coming into view load the next page.
+            if (com.finmax.ui.Device.touch && i >= state.items.size - 12) androidx.compose.runtime.LaunchedEffect(state.items.size) { state.more() }
             SeerrCard(
-                item, Modifier.aspectRatio(2f / 3f).focusMemory("g/${item.key}", initial = takeFocus && i == 0),
+                item, Modifier.aspectRatio(2f / 3f).focusMemory("g/${item.key}", initial = i == 0),
                 onFocus = {
                     state.focused = item
                     if (i >= state.items.size - 12) state.more()

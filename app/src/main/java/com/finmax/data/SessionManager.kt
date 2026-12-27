@@ -59,6 +59,10 @@ class SessionManager(context: Context, val jellyfin: Jellyfin, private val secur
     private val _session = MutableStateFlow<Session?>(null)
     val session: StateFlow<Session?> = _session.asStateFlow()
 
+    private val _choosing = MutableStateFlow(false)
+    /** No session yet because "Who's watching?" comes first ([choose]), not because nobody is signed in. */
+    val choosing: StateFlow<Boolean> = _choosing.asStateFlow()
+
     var servers: List<SavedServer> = loadServers()
         private set
     var users: List<SavedUser> = loadUsers()
@@ -66,12 +70,27 @@ class SessionManager(context: Context, val jellyfin: Jellyfin, private val secur
 
     /** Restores the last active user, if any. Token validity is checked lazily by the first API call. */
     fun restore(): Boolean {
-        val serverId = prefs.getString("activeServer", null) ?: return false
-        val userId = prefs.getString("activeUser", null) ?: return false
-        val user = users.firstOrNull { it.serverId == serverId && it.userId == userId } ?: return false
-        activate(user)
+        activate(lastUser ?: return false)
         return true
     }
+
+    /** Who was watching last; null after leaving to the sign-in pages. */
+    val lastUser: SavedUser? get() {
+        val serverId = prefs.getString("activeServer", null)
+        val userId = prefs.getString("activeUser", null)
+        return users.firstOrNull { it.serverId == serverId && it.userId == userId }
+    }
+
+    /** Puts "Who's watching?" first, remembering who it was. */
+    fun choose() {
+        if (users.isEmpty()) return
+        _choosing.value = true
+        _session.value = null
+    }
+
+    /** A connection as [user] without switching to them, for the art behind "Who's watching?". */
+    fun peek(user: SavedUser): Session? =
+        servers.firstOrNull { it.id == user.serverId }?.let { Session(it, user, apiFor(it.url, user.token), jellyfin) }
 
     fun apiFor(url: String, token: String? = null): ApiClient = jellyfin.createApi(baseUrl = url, accessToken = token)
 
@@ -133,12 +152,14 @@ class SessionManager(context: Context, val jellyfin: Jellyfin, private val secur
     fun activate(user: SavedUser) {
         val server = servers.first { it.id == user.serverId }
         _session.value = Session(server, user, apiFor(server.url, user.token), jellyfin)
+        _choosing.value = false
         prefs.edit().putString("activeServer", server.id).putString("activeUser", user.userId).apply()
     }
 
     /** Leaves the current session without forgetting it (used for switching user/server). */
     fun deactivate() {
         _session.value = null
+        _choosing.value = false
         prefs.edit().remove("activeServer").remove("activeUser").apply()
     }
 
@@ -174,6 +195,7 @@ class SessionManager(context: Context, val jellyfin: Jellyfin, private val secur
     fun setPin(u: SavedUser, pin: String?) = secure.put(pinKey(u), pin?.let { hash(u, it) })
 
     private fun persist() {
+        if (users.isEmpty()) _choosing.value = false
         prefs.edit().putString(
             "servers",
             JSONArray(servers.map { JSONObject().put("id", it.id).put("name", it.name).put("url", it.url) }).toString(),

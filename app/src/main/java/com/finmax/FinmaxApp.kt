@@ -76,7 +76,8 @@ open class FinmaxApp : Application(), SingletonImageLoader.Factory {
             deviceInfo = this@FinmaxApp.deviceInfo()
         }
         sessions = SessionManager(this, jellyfin, secure)
-        sessions.restore()
+        if (sessions.users.isNotEmpty() && !settings.current.setupDone) settings.update { it.copy(setupDone = true) }
+        if (settings.current.askProfile && sessions.users.isNotEmpty()) sessions.choose() else sessions.restore()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch { runCatching { com.finmax.update.Updater.check() } }
         subtitles = SubtitleSources(this, http)
         bazarr = BazarrClient(http, settings)
@@ -85,9 +86,9 @@ open class FinmaxApp : Application(), SingletonImageLoader.Factory {
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
-        .components { add(OkHttpNetworkFetcherFactory(callFactory = { http })) }
+        .components { add(coil3.svg.SvgDecoder.Factory()); add(OkHttpNetworkFetcherFactory(callFactory = { http.newBuilder().addInterceptor(com.finmax.data.EmptyPictures).addInterceptor(com.finmax.data.SharpLogos).build() })) }
         .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.20).build() }
-        .diskCache { DiskCache.Builder().directory(cacheDir.resolve("images")).maxSizeBytes(256L * 1024 * 1024).build() }
+        .diskCache { com.finmax.data.EmptyPictures.sweep(cacheDir.resolve("images")); DiskCache.Builder().directory(cacheDir.resolve("images")).maxSizeBytes(256L * 1024 * 1024).build() }
         .crossfade(250)
         .build()
 

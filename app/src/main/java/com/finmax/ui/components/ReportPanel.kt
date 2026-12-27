@@ -50,14 +50,15 @@ private sealed interface Step {
 
 /**
  * "Report a problem" for everyone signed in to HolyArrs and, for people who manage the library,
- * "Replace this copy". [path] is the file it is about, [positionMs] where it was playing.
+ * "Replace this copy". [path] is the file it is about, [positionMs] where it was playing, [kind] the
+ * problem when it is already known.
  */
 @Composable
-fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, onClose: () -> Unit) {
+fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, kind: ProblemKind? = null, onClose: () -> Unit) {
     val holyArrs = FinmaxApp.instance.holyArrs
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
-    var step by remember { mutableStateOf<Step>(Step.Kinds) }
+    var step by remember { mutableStateOf(if (kind != null) Step.Note(kind) else Step.Kinds) }
     var work by remember { mutableStateOf<Job?>(null) }
     val episode = item.type == BaseItemKind.EPISODE
     var note by remember {
@@ -106,7 +107,7 @@ fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, onClose: ()
                     }
                 }
                 is Step.Note -> {
-                    Body("${s.kind.label}. The people who manage the library will see this note.")
+                    PanelText("${s.kind.label}. The people who manage the library will see this note.")
                     FmTextField(note, { note = it.take(HolyArrsBadCopy.NOTE_MAX) }, "Note", wide.padding(horizontal = 14.dp))
                     PopoverItem("Send report", {
                         run("Sending…") {
@@ -118,13 +119,13 @@ fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, onClose: ()
                     PopoverItem("Back", ::back, wide, icon = Ic.Back)
                 }
                 is Step.Busy -> {
-                    Body(s.text)
+                    PanelText(s.text)
                     if (s.text == SEARCHING) PopoverItem("Cancel", ::back, wide.focusRequester(first))
                 }
                 is Step.Already -> {
                     val seeders = s.coming.seeders
-                    Body("${(s.coming.progress * 100).toInt()}% downloaded, connected to $seeders ${if (seeders == 1) "seeder" else "seeders"}.")
-                    Body("If it's stuck, you can stop it and pick another. The copy you have stays.", dim = true)
+                    PanelText("${(s.coming.progress * 100).toInt()}% downloaded, connected to $seeders ${if (seeders == 1) "seeder" else "seeders"}.")
+                    PanelText("If it's stuck, you can stop it and pick another. The copy you have stays.", dim = true)
                     PopoverItem("Keep waiting", onClose, wide.focusRequester(first), icon = Ic.Check)
                     PopoverItem("Stop it and pick another", {
                         run("Stopping the download…") {
@@ -135,16 +136,16 @@ fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, onClose: ()
                     }, wide, icon = Ic.Refresh)
                 }
                 is Step.Choose -> {
-                    Body("Pick one to see the details. Nothing downloads yet.")
+                    PanelText("Pick one to see the details. Nothing downloads yet.")
                     s.found.options.forEachIndexed { i, r ->
                         PopoverItem(r.name, { step = Step.Confirm(s, r) }, if (i == 0) wide.focusRequester(first) else wide)
                         Text(r.facts(), style = MaterialTheme.typography.labelMedium, color = Fm.TextDim, modifier = Modifier.padding(start = 14.dp, bottom = 4.dp))
                     }
                 }
                 is Step.Confirm -> {
-                    Body(s.with.name)
+                    PanelText(s.with.name)
                     Text(s.with.facts(), style = MaterialTheme.typography.titleMedium, color = Fm.Accent, modifier = Modifier.padding(horizontal = 14.dp))
-                    Body("HolyArrs downloads it and swaps it in when it's ready. Until then this copy stays, and its release won't be picked again. Subtitle files saved next to it may not carry over.", dim = true)
+                    PanelText("HolyArrs downloads it and swaps it in when it's ready. Until then this copy stays, and its release won't be picked again. Subtitle files saved next to it may not carry over.", dim = true)
                     PopoverItem("Keep this copy", ::back, wide.focusRequester(first), icon = Ic.Check)
                     PopoverItem("Replace", {
                         run("Asking HolyArrs…") {
@@ -154,7 +155,7 @@ fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, onClose: ()
                     }, wide, icon = Ic.Download)
                 }
                 is Step.Done -> {
-                    Body(s.text)
+                    PanelText(s.text)
                     PopoverItem("Close", onClose, wide.focusRequester(first), icon = Ic.Check)
                 }
             }
@@ -165,7 +166,7 @@ fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, onClose: ()
 private const val SEARCHING = "Looking for other copies. This can take a minute or two."
 
 @Composable
-private fun Body(text: String, dim: Boolean = false) =
+internal fun PanelText(text: String, dim: Boolean = false) =
     Text(text, style = MaterialTheme.typography.bodyMedium, color = if (dim) Fm.TextDim else Fm.Text, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
 
 private fun Replacement.facts() = listOfNotNull(readableSize(size).takeIf { size > 0 }, seeders?.let { "$it seeders listed" }, source).joinToString("  ·  ")

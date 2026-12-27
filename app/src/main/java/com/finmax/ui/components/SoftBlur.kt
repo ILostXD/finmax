@@ -28,10 +28,14 @@ import kotlin.math.roundToInt
 fun BlurredImage(url: String?, blur: Dp, modifier: Modifier = Modifier, across: Dp = 960.dp) {
     val context = LocalContext.current
     val request = remember(url, blur, across) {
-        url?.let { ImageRequest.Builder(context).data(it).transformations(SoftBlur(blur.value / across.value)).build() }
+        url?.let { blurRequest(context, it, blur, across).build() }
     }
     AsyncImage(request, null, contentScale = ContentScale.Crop, modifier = modifier)
 }
+
+/** What [BlurredImage] loads; also for loading it ahead (then give it the size it will be shown at). */
+internal fun blurRequest(context: android.content.Context, url: String, blur: Dp, across: Dp = 960.dp) =
+    ImageRequest.Builder(context).data(url).transformations(SoftBlur(blur.value / across.value))
 
 /** Blurs with a radius of [fraction] of the image width, after shrinking it to at most [MaxWidth] px. */
 private class SoftBlur(private val fraction: Float) : Transformation() {

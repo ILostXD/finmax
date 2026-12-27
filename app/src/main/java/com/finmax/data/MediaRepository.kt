@@ -242,8 +242,8 @@ class MediaRepository(private val session: Session) {
 
     // ---- Images ----------------------------------------------------------------------------
 
-    private fun image(id: UUID, type: ImageType, tag: String?, width: Int, index: Int? = null): String? =
-        tag?.let { api.imageApi.getItemImageUrl(itemId = id, imageType = type, tag = it, maxWidth = width, quality = 90, imageIndex = index) }
+    private fun image(id: UUID, type: ImageType, tag: String?, width: Int, index: Int? = null, quality: Int = 90): String? =
+        tag?.let { api.imageApi.getItemImageUrl(itemId = id, imageType = type, tag = it, maxWidth = width, quality = quality, imageIndex = index) }
 
     fun backdrop(item: BaseItemDto, width: Int = 1920): String? =
         image(item.id, ImageType.BACKDROP, item.backdropImageTags?.firstOrNull(), width, 0)
@@ -267,9 +267,10 @@ class MediaRepository(private val session: Session) {
             image(item.id, ImageType.PRIMARY, item.imageTags?.get(ImageType.PRIMARY), width)
         }
 
+    // Quality means nothing for a logo; 91 only sets it apart from the blurry copies older versions stored on the device.
     fun logo(item: BaseItemDto, width: Int = 800): String? =
-        image(item.id, ImageType.LOGO, item.imageTags?.get(ImageType.LOGO), width)
-            ?: item.parentLogoItemId?.let { image(it, ImageType.LOGO, item.parentLogoImageTag, width) }
+        image(item.id, ImageType.LOGO, item.imageTags?.get(ImageType.LOGO), width, quality = 91)
+            ?: item.parentLogoItemId?.let { image(it, ImageType.LOGO, item.parentLogoImageTag, width, quality = 91) }
 
     fun personImage(id: UUID, tag: String?, width: Int = 300) = image(id, ImageType.PRIMARY, tag, width)
 

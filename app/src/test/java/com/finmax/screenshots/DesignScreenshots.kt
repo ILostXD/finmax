@@ -72,7 +72,7 @@ import java.util.UUID
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi", application = android.app.Application::class)
+@Config(sdk = [35], qualifiers = "w960dp-h540dp-land-xhdpi", application = PreviewApp::class)
 class DesignScreenshots {
     @get:Rule val compose = createComposeRule()
 

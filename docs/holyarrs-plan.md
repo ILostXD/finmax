@@ -1,6 +1,6 @@
 # HolyArrs support: plan
 
-Status: approved. Feature 0 is built. On the TV, sign-in, every Discover row, title pages, cast pages and opening library titles work through HolyArrs. Not tried there: search, genre pages, sending or cancelling a request. Feature 1 is built: the offer, its size and warning, Keep, Delete, Undo and the return of the focus work on the TV for a movie (X-Men: The Last Stand, deleted and restored). Not tried there: a season or a show. Feature 2 is built: on the TV, a file HolyArrs didn't save is recognised and explained. Not tried anywhere but in tests: saving and undoing, because HolyArrs has saved no subtitle on this server yet. Feature 3 is built: the report panel, its note and Back were checked on the TV (player and details page). Not tried there: sending a report, searching for another copy, replacing one.
+Status: approved. Feature 0 is built. On the TV, sign-in, every Discover row, title pages, cast pages and opening library titles work through HolyArrs. Not tried there: search, genre pages, sending or cancelling a request. Feature 1 is built: the offer, its size and warning, Keep, Delete, Undo and the return of the focus work on the TV for a movie (X-Men: The Last Stand, deleted and restored). Not tried there: a season or a show. Feature 2 is built: on the TV, a file HolyArrs didn't save is recognised and explained. Saving and undoing worked for real on Limitless: 100 ms moved all 1,214 lines by exactly that, and Undo gave back the identical file. Not tried for real: a drift fix, or an episode. Feature 3 is built: the report panel, its note and Back were checked on the TV (player and details page). Reporting, searching, stopping and replacing were done for real on Limitless. Not tried: an episode or a show.
 
 Based on the HolyArrs 1.4.15 source (`openapi.json` and the Go handlers) and a read-only look at the server. No signed-in HolyArrs call has been made yet. Points marked **to test** come from reading code only.
 
@@ -131,3 +131,12 @@ Prototype on the server first. No app work until it proves itself.
 ## Order and approvals
 
 Features 0 to 4 in order, each checked on the TV before the next. These need a yes each time, on one agreed test title: sending a request, deleting, turning a release down, starting a download, changing a subtitle file.
+
+## "Subtitles are bad" while watching (built)
+
+Player's gear > "Subtitles are bad": get other subtitles, fix the timing, report them, or switch to another file that is already there. Rules in `core/.../SubtitleChoices.kt`, the app side in `subtitles/SubtitlePicker.kt`, the panel in `ui/player/BadSubtitlesPanel.kt`.
+
+- It lists `subtitles/choices` (without the subtitle in use) and saves one with `choose`, after a confirm step. The player then loads the new text.
+- `choose` answers 409 when a file HolyArrs did not save has that name, and no API route sets such a file aside (same in 1.4.16). The text asking for "replace and keep the old one" is in `docs/holyarrs-subtitle-request.md`.
+- The panel warns about a file that only covers foreign-language parts, judged by its line count: 1 of the 181 movie subtitles here had under 350 lines, X-Men: First Class's English one (143; since renamed to `.en.forced.srt`).
+- The owner's server has one subtitle site with 60 requests an hour. When they are used up, choices come back empty with `rate_limited`, and the panel says so.

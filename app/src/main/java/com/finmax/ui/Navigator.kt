@@ -25,7 +25,6 @@ sealed interface Route {
     data class Person(val id: UUID) : Route
     /** A Discover title not (fully) in the library: its page, with the request button. */
     data class SeerrTitle(val item: com.finmax.data.SeerrItem, val requestNow: Boolean = false) : Route
-    data object SeerrSearch : Route
     data class SeerrPerson(val person: com.finmax.data.SeerrPerson) : Route
     data class SeerrGenre(val genre: com.finmax.data.SeerrGenre) : Route
     data class Player(
@@ -48,7 +47,7 @@ sealed interface Route {
  * Back stack entry. [holders] keeps per-screen state objects alive while the entry is on the
  * stack (so returning to a screen restores its data and scroll position without reloading).
  */
-class Entry(val route: Route) {
+class Entry(val route: Route, /** The tapped card (in the window) this page grows out of. */ val from: androidx.compose.ui.geometry.Rect? = null) {
     val holders = HashMap<String, Any>()
     var focusKey: String? = null
     var pendingRestore = false
@@ -58,18 +57,43 @@ class Entry(val route: Route) {
     /** Something over the page took the focus and is gone: give it back to where it was. */
     fun refocus() { pendingRestore = true; restores++ }
 
+    private val arrived = HashSet<Any>()
+    private var wave = 0L
+    private var inWave = 0
+
+    /** How long something new on the page waits before it rises in, or null if it has been here before. */
+    fun arrival(key: Any): Long? {
+        if (!arrived.add(key)) return null
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - wave > 250) { wave = now; inWave = 0 }
+        return (inWave++ * 35L).coerceAtMost(280L)
+    }
+
     fun close() = holders.values.forEach { (it as? AutoCloseable)?.close() }
 }
 
+/** What the last change of page was, which decides how it moves. */
+enum class Move { FADE, PUSH, POP, TAB_LEFT, TAB_RIGHT }
+
 class Navigator {
+    var move = Move.FADE
+        private set
+    /** Where the pages' top left corner is in the window. */
+    var origin = androidx.compose.ui.geometry.Offset.Zero
+
     val stack = mutableStateListOf(Entry(Route.Home))
     val top get() = stack.last()
 
-    fun push(route: Route) { stack.add(Entry(route)) }
+    fun push(route: Route) {
+        // The player's picture is a hole in the window: it can't be scaled or moved along.
+        move = if (route is Route.Player || top.route is Route.Player) Move.FADE else Move.PUSH
+        stack.add(Entry(route, com.finmax.ui.components.TappedCard.bounds))
+    }
 
     /** @return false when already at the root (caller decides whether to exit). */
     fun pop(): Boolean {
         if (stack.size <= 1) return false
+        move = if (top.route is Route.Player) Move.FADE else Move.POP
         stack.removeAt(stack.lastIndex).close()
         top.pendingRestore = true
         return true
@@ -78,13 +102,16 @@ class Navigator {
     /** Tabs don't stack: Home stays at the root and at most one other tab sits above it. */
     fun tab(tab: Route.Tab) {
         if (top.route == tab) return
+        val side = TabOrder.indexOf(tab) - TabOrder.indexOf(stack.getOrNull(1)?.route as? Route.Tab ?: Route.Home)
         while (stack.size > 1) stack.removeAt(stack.lastIndex).close()
-        if (tab != Route.Home) push(tab) else top.pendingRestore = true
+        if (tab != Route.Home) stack.add(Entry(tab)) else top.pendingRestore = true
+        move = if (side > 0) Move.TAB_RIGHT else if (side < 0) Move.TAB_LEFT else Move.POP
     }
 
     fun replace(route: Route) {
         stack.removeAt(stack.lastIndex).close()
         push(route)
+        move = Move.FADE
     }
 
     fun reset() {
@@ -93,6 +120,8 @@ class Navigator {
         stack.add(Entry(Route.Home))
     }
 }
+
+private val TabOrder = listOf(Route.Home, Route.Movies, Route.Shows, Route.MyList, Route.Discover, Route.Search, Route.Settings)
 
 val LocalNav = staticCompositionLocalOf<Navigator> { error("No navigator") }
 val LocalEntry = staticCompositionLocalOf<Entry> { error("No entry") }

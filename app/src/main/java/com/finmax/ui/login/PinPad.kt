@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
+import com.finmax.ui.components.Surface
 import androidx.tv.material3.Text
 import com.finmax.ui.components.Ic
 import com.finmax.ui.theme.Fm
@@ -87,7 +87,7 @@ fun PinPad(title: String, subtitle: String, onPin: (String) -> Boolean) {
             Text(title, style = MaterialTheme.typography.headlineMedium)
             if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodyLarge, color = Fm.TextDim, modifier = Modifier.padding(top = 6.dp))
             Row(
-                Modifier.padding(vertical = 28.dp).offset { IntOffset(shake.value.toInt() / 40, 0) },
+                Modifier.padding(vertical = if (KeySize < 72.dp) 14.dp else 28.dp).offset { IntOffset(shake.value.toInt() / 40, 0) },
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 repeat(PIN_LENGTH) { i ->
@@ -110,7 +110,7 @@ fun PinPad(title: String, subtitle: String, onPin: (String) -> Boolean) {
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(72.dp))
+                    Box(Modifier.size(KeySize))
                     PadKey(onClick = { type('0') }) { Text("0", style = MaterialTheme.typography.headlineSmall) }
                     PadKey(onClick = { pin = pin.dropLast(1) }) { Icon(Ic.Backspace, "Delete", Modifier.size(24.dp)) }
                 }
@@ -119,18 +119,21 @@ fun PinPad(title: String, subtitle: String, onPin: (String) -> Boolean) {
     }
 }
 
+/** Smaller keys when the window is too low for the full pad (a phone on its side). */
+private val KeySize get() = if (com.finmax.ui.Device.touch && com.finmax.ui.Device.height < 520.dp) 52.dp else 72.dp
+
 @Composable
 private fun PadKey(modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable () -> Unit) {
     Surface(
         onClick = onClick,
-        modifier = modifier.size(72.dp),
+        modifier = modifier.size(KeySize),
         shape = ClickableSurfaceDefaults.shape(CircleShape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Fm.Surface, contentColor = Fm.Text, focusedContainerColor = Fm.Focus, focusedContentColor = Fm.OnFocus,
             pressedContainerColor = Fm.Focus,
             pressedContentColor = Fm.OnFocus,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
+        focusedScale = 1.08f,
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
     }

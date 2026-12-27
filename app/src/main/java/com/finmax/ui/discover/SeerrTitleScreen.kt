@@ -65,6 +65,7 @@ import com.finmax.ui.components.friendlyError
 import com.finmax.ui.components.popoverBlur
 import com.finmax.ui.home.BigTitle
 import com.finmax.ui.library.SidePanel
+import com.finmax.ui.components.arrive
 import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.launch
 
@@ -133,8 +134,102 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
     val frost by androidx.compose.animation.core.animateFloatAsState(if (scrolled) 1f else 0f, androidx.compose.animation.core.tween(600), label = "frost")
     val libraryId = (d?.jellyfinId ?: item.jellyfinId)?.let { runCatching { java.util.UUID.fromString(it.withDashes()) }.getOrNull() }
 
+    val watchable = libraryId != null && status >= 4
+
+    val touch = com.finmax.ui.Device.touch
+    val words = @Composable {
+        Column(Modifier.width(640.dp)) {
+            BigTitle(item.title, Modifier.arrive("name"), maxLines = if (touch) 3 else 2, scale = if (com.finmax.ui.Device.narrow) 0.85f else 1.2f)
+            Spacer(Modifier.height(4.dp))
+            com.finmax.ui.components.WrapRow(Modifier.arrive("rating"), lineGap = 8.dp) {
+                MetaLine(
+                    listOfNotNull(
+                        item.rating?.let { "★ %.1f".format(it) },
+                        item.year,
+                        d?.runtimeMin?.takeIf { item.isMovie }?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" },
+                        d?.seasons?.size?.takeIf { it > 0 }?.let { if (it == 1) "1 season" else "$it seasons" },
+                    ) + d?.genres.orEmpty().take(2),
+                    color = Fm.Text,
+                )
+                d?.certification?.let { Badge(it) }
+                // The button below names every other status itself.
+                if (watchable) seerrStatusLabel(status)?.let { Badge(it) }
+            }
+            d?.tagline?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = Fm.Text, modifier = Modifier.padding(top = 12.dp)) }
+            Text(
+                item.overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
+                maxLines = if (touch) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.arrive("overview").padding(top = 6.dp).width(580.dp),
+            )
+            val facts = listOfNotNull(
+                d?.director?.let { "Director" to it },
+                d?.cast?.takeIf { it.isNotEmpty() }?.let { c -> "Starring" to c.take(3).joinToString(" · ") { it.name } },
+            )
+            if (facts.isNotEmpty()) com.finmax.ui.components.WrapRow(Modifier.padding(top = 14.dp), gap = 28.dp, align = Alignment.Top) {
+                facts.forEach { (label, value) ->
+                    Column(Modifier.widthIn(max = 380.dp)) {
+                        Overline(label)
+                        Text(value, style = MaterialTheme.typography.bodySmall, color = Fm.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+    val actions = @Composable {
+        com.finmax.ui.components.WrapRow(Modifier.arrive("actions"), gap = 12.dp) {
+            val first = Modifier.focusMemory("primary", initial = true)
+            when {
+                watchable -> {
+                    com.finmax.ui.components.PlayButton("Watch now", { nav.push(com.finmax.ui.Route.Detail(libraryId!!)) }, first)
+                    // A show that's only partly here can still ask for the missing seasons.
+                    if (status == 4 && !item.isMovie) GhostButton("Request more", { asking = true }, icon = Ic.Add)
+                }
+                else -> {
+                    // One button whose label follows the status, so requesting doesn't drop the focus.
+                    val open = status <= 1
+                    PillButton(
+                        if (open) (if (item.isMovie) "Request" else "Request…") else seerrStatusLabel(status) ?: "",
+                        { if (open) { if (item.isMovie) requestMovie() else asking = true } },
+                        icon = if (open) Ic.Add else if (status >= 4) Ic.CheckCircle else Ic.Clock,
+                        primary = open, modifier = first, // not disabled while busy: a disabled button would lose the focus
+                    )
+                    if (status in 2..3 && requestId != null) GhostButton("Cancel request", { cancelRequest() }, modifier = Modifier.focusMemory("cancel"))
+                    if (status == 4 && !item.isMovie) GhostButton("Request more", { asking = true }, icon = Ic.Add)
+                }
+            }
+            val note = error ?: "Waiting for approval in ${seerr.label}.".takeIf { status == 2 }
+            note?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (error != null) Fm.Error else Fm.TextDim) }
+        }
+    }
+    val rows = @Composable {
+        if (!d?.cast.isNullOrEmpty()) {
+            SectionTitle("Cast")
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
+                modifier = Modifier.focusRestorer(),
+            ) { items(d!!.cast, key = { "${it.id}/${it.role}" }) { p -> PersonCard(p) { nav.push(com.finmax.ui.Route.SeerrPerson(p)) } } }
+        }
+        if (similar.isNotEmpty()) {
+            SectionTitle("More like this")
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
+                modifier = Modifier.focusRestorer(),
+            ) {
+                items(similar, key = { it.key }) { s ->
+                    SeerrCard(s, Modifier.width(com.finmax.ui.components.posterWidth(116.dp)).aspectRatio(2f / 3f).focusMemory("sim/${s.key}"), onFocus = {}) { nav.openSeerr(s) }
+                }
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().popoverBlur(asking, 390.dp)) {
+        if (touch) Box(Modifier.fillMaxSize().popoverBlur(asking)) { com.finmax.ui.components.TouchTitlePage(item.backdrop, list, head = {
+            words()
+            Spacer(Modifier.height(20.dp))
+            actions()
+        }) { item(key = "more") { Column { rows() } } } }
+        else Box(Modifier.fillMaxSize().popoverBlur(asking, 390.dp)) {
             GlassBackdrop(item.backdrop, soft = item.backdropSmall, dim = dim, live = true, frost = frost)
             CompositionLocalProvider(LocalBringIntoViewSpec provides NoAutoScroll) {
                 LazyColumn(state = list, contentPadding = PaddingValues(bottom = 40.dp), modifier = Modifier.fillMaxSize()) {
@@ -151,91 +246,16 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
                                 )
                             }
                             Spacer(Modifier.weight(1f))
-                            Column(Modifier.width(640.dp)) {
-                                BigTitle(item.title, maxLines = 2, scale = 1.2f)
-                                Spacer(Modifier.height(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    MetaLine(
-                                        listOfNotNull(
-                                            item.rating?.let { "★ %.1f".format(it) },
-                                            item.year,
-                                            d?.runtimeMin?.takeIf { item.isMovie }?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" },
-                                            d?.seasons?.size?.takeIf { it > 0 }?.let { if (it == 1) "1 season" else "$it seasons" },
-                                        ) + d?.genres.orEmpty().take(2),
-                                        color = Fm.Text,
-                                    )
-                                    d?.certification?.let { Badge(it) }
-                                    seerrStatusLabel(status)?.let { Badge(it) }
-                                }
-                                d?.tagline?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = Fm.Text, modifier = Modifier.padding(top = 12.dp)) }
-                                Text(
-                                    item.overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
-                                    maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp).width(580.dp),
-                                )
-                                val facts = listOfNotNull(
-                                    d?.director?.let { "Director" to it },
-                                    d?.cast?.takeIf { it.isNotEmpty() }?.let { c -> "Starring" to c.take(3).joinToString(" · ") { it.name } },
-                                )
-                                if (facts.isNotEmpty()) Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                                    facts.forEach { (label, value) ->
-                                        Column(Modifier.widthIn(max = 380.dp)) {
-                                            Overline(label)
-                                            Text(value, style = MaterialTheme.typography.bodySmall, color = Fm.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                }
-                            }
+                            words()
                             Spacer(Modifier.height(22.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val first = Modifier.focusMemory("primary", initial = true)
-                                when {
-                                    libraryId != null && status >= 4 -> {
-                                        PillButton("Watch now", { nav.push(com.finmax.ui.Route.Detail(libraryId)) }, icon = Ic.Play, primary = true, modifier = first)
-                                        // A show that's only partly here can still ask for the missing seasons.
-                                        if (status == 4 && !item.isMovie) GhostButton("Request more", { asking = true }, icon = Ic.Add)
-                                    }
-                                    else -> {
-                                        // One button whose label follows the status, so requesting doesn't drop the focus.
-                                        val open = status <= 1
-                                        PillButton(
-                                            if (open) (if (item.isMovie) "Request" else "Request…") else seerrStatusLabel(status) ?: "",
-                                            { if (open) { if (item.isMovie) requestMovie() else asking = true } },
-                                            icon = if (open) Ic.Add else if (status >= 4) Ic.CheckCircle else Ic.Clock,
-                                            primary = open, modifier = first, // not disabled while busy: a disabled button would lose the focus
-                                        )
-                                        if (status in 2..3 && requestId != null) GhostButton("Cancel request", { cancelRequest() }, modifier = Modifier.focusMemory("cancel"))
-                                        if (status == 4 && !item.isMovie) GhostButton("Request more", { asking = true }, icon = Ic.Add)
-                                    }
-                                }
-                                val note = error ?: "Waiting for approval in ${seerr.label}.".takeIf { status == 2 }
-                                note?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (error != null) Fm.Error else Fm.TextDim) }
-                            }
+                            actions()
                         }
                     }
                     // Cast and More like this share one screen, so moving between them never shifts the page.
                     if (!d?.cast.isNullOrEmpty() || similar.isNotEmpty()) item(key = "more") {
                         CompositionLocalProvider(LocalBringIntoViewSpec provides com.finmax.ui.components.rememberEdgeScroll()) {
                             Column(Modifier.snap(1).padding(top = 6.dp)) {
-                                if (!d?.cast.isNullOrEmpty()) {
-                                    SectionTitle("Cast")
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
-                                        modifier = Modifier.focusRestorer(),
-                                    ) { items(d!!.cast, key = { "${it.id}/${it.role}" }) { p -> PersonCard(p) { nav.push(com.finmax.ui.Route.SeerrPerson(p)) } } }
-                                }
-                                if (similar.isNotEmpty()) {
-                                    SectionTitle("More like this")
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 14.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
-                                        modifier = Modifier.focusRestorer(),
-                                    ) {
-                                        items(similar, key = { it.key }) { s ->
-                                            SeerrCard(s, Modifier.width(116.dp).aspectRatio(2f / 3f).focusMemory("sim/${s.key}"), onFocus = {}) { nav.openSeerr(s) }
-                                        }
-                                    }
-                                }
+                                rows()
                             }
                         }
                     }
@@ -256,7 +276,7 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
 
 @Composable
 private fun PersonCard(p: SeerrPerson, onClick: () -> Unit) {
-    Column(Modifier.width(92.dp)) {
+    Column(Modifier.arrive(p.id).width(92.dp)) {
         FocusTile(onClick = onClick, modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
             p.photo?.let { AsyncImage(it, p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                 ?: Text(p.name.take(1), style = MaterialTheme.typography.displaySmall, color = Fm.TextFaint, modifier = Modifier.align(Alignment.Center))

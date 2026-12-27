@@ -79,6 +79,7 @@ import com.finmax.ui.components.NoAutoScroll
 import com.finmax.ui.components.Overline
 import com.finmax.ui.components.PillButton
 import com.finmax.ui.components.ScreenState
+import com.finmax.ui.components.arrive
 import com.finmax.ui.components.SectionTitle
 import com.finmax.ui.components.SkeletonRow
 import com.finmax.ui.components.CardStyle
@@ -215,7 +216,7 @@ fun DiscoverScreen() {
 
     if (!state.seerr.isConfigured) {
         Box(Modifier.fillMaxSize()) {
-            com.finmax.ui.components.BrandBackdrop()
+            if (!com.finmax.ui.Device.touch) com.finmax.ui.components.BrandBackdrop()
             Column {
                 TopBar(Route.Discover)
                 val holyArrs = FinmaxApp.instance.settings.current.discoverHolyArrs
@@ -235,6 +236,8 @@ fun DiscoverScreen() {
         }
         return
     }
+
+    if (com.finmax.ui.Device.touch) return TouchDiscover(state, nav)
 
     val primaryReq = remember { FocusRequester() }
     val rowsReq = remember { FocusRequester() }
@@ -315,9 +318,9 @@ fun DiscoverScreen() {
                 slide, contentKey = { it.key }, transitionSpec = { horizontalSlide(state.direction, delayMs = 90) },
                 label = "hero", modifier = Modifier.height(322.dp),
             ) { item -> HeroInfo(item, heroRight) }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
             HeroActions(slide, nav, primaryReq, onStep = { state.step(it) }, onDown = ::enterRows)
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(10.dp))
             HeroDots(state.index, state.hero.size, { dwell.value }, Modifier.padding(start = 6.dp))
         } else if (state.error != null) {
             MessagePanel("${state.seerr.label} isn't answering", state.error!!, Modifier.align(Alignment.Center), actionLabel = "Try again", onAction = { state.refresh() })
@@ -372,6 +375,38 @@ fun DiscoverScreen() {
     }
 }
 
+/** Discover on a phone or tablet: the same carousel and rows, in one scrolling page. */
+@Composable
+private fun TouchDiscover(state: DiscoverState, nav: Navigator) {
+    val slides = state.hero.map { item ->
+        com.finmax.ui.components.HeroSlide(
+            key = item.key, art = item.backdrop, overline = listOf("Trending", if (item.isMovie) "Movie" else "Series").joinToString("  ·  "),
+            title = item.title, logo = null, facts = listOfNotNull(item.year, item.rating?.let { "★ %.1f".format(it) }),
+            badge = seerrStatusLabel(SeerrRequests.of(item)), overview = item.overview,
+        ) {
+            val status = SeerrRequests.of(item)
+            if (status >= 5 && item.jellyfinId != null) com.finmax.ui.components.PlayButton("Watch now", { nav.openSeerr(item) })
+            // Opens the title's page, where Request is one more tap: a stray touch here must not send one.
+            GhostButton("More info", { nav.push(Route.SeerrTitle(item)) })
+        }
+    }
+    com.finmax.ui.components.TouchBrowse(Route.Discover, state.list, slides) {
+        state.error?.takeIf { slides.isEmpty() }?.let { e ->
+            item { MessagePanel("${state.seerr.label} isn't answering", e, actionLabel = "Try again", onAction = { state.refresh() }) }
+        }
+        if (state.loading && state.rows.isEmpty()) items(2) { SkeletonRow(CardStyle.POSTER, 7) }
+        itemsIndexed(state.rows, key = { _, r -> r.key }) { _, row ->
+            Column {
+                SectionTitle(row.title)
+                DiscoverRowContent(row, nav) { _, _ -> }
+                // By finger nothing takes focus: load more as the row's end comes into view.
+                val nearEnd by remember(row) { derivedStateOf { (row.list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= row.items.size - 6 } }
+                LaunchedEffect(nearEnd, row.items.size) { if (nearEnd && row.items.isNotEmpty()) row.more() }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun DiscoverRowContent(row: DiscoverRow, nav: Navigator, onFocused: (SeerrItem?, SeerrGenre?) -> Unit) {
@@ -395,7 +430,7 @@ private fun DiscoverRowContent(row: DiscoverRow, nav: Navigator, onFocused: (See
             itemsIndexed(row.items, key = { _, it -> it.key }) { i, item ->
                 SeerrCard(
                     item,
-                    Modifier.width(128.dp).aspectRatio(2f / 3f).focusMemory("${row.key}/${item.key}"),
+                    Modifier.width(com.finmax.ui.components.posterWidth(128.dp)).aspectRatio(2f / 3f).focusMemory("${row.key}/${item.key}"),
                     onFocus = {
                         onFocused(item, null)
                         // Fetch the neighbours' art now, so the background is ready when focus gets there.
@@ -411,7 +446,7 @@ private fun DiscoverRowContent(row: DiscoverRow, nav: Navigator, onFocused: (See
     }
 }
 
-/** Request (or where it stands) / More info / Search. Left on the first and Right on the last page the carousel. */
+/** Request (or where it stands) / More info. Left on the first and Right on the last page the carousel. */
 @Composable
 private fun HeroActions(item: SeerrItem, nav: Navigator, primaryReq: FocusRequester, onStep: (Int) -> Unit, onDown: () -> Unit) {
     var firstFocused by remember { mutableStateOf(false) }
@@ -420,7 +455,7 @@ private fun HeroActions(item: SeerrItem, nav: Navigator, primaryReq: FocusReques
     Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.onPreviewKeyEvent { e ->
+        modifier = Modifier.height(com.finmax.ui.components.PlayRowHeight).onPreviewKeyEvent { e ->
             if (e.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
             when (e.nativeKeyEvent.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (firstFocused) { onStep(-1); true } else false
@@ -437,9 +472,8 @@ private fun HeroActions(item: SeerrItem, nav: Navigator, primaryReq: FocusReques
             status <= 1 -> "Request" to Ic.Add
             else -> (seerrStatusLabel(status) ?: "") to (if (status >= 4) Ic.CheckCircle else Ic.Clock)
         }
-        PillButton(label, { nav.openSeerr(item, requestNow = status <= 1) }, icon = icon, primary = true, modifier = primary)
-        GhostButton("More info", { nav.push(Route.SeerrTitle(item)) }, modifier = Modifier.focusMemory("hero/info"))
-        IconButton(Ic.Search, "Search", { nav.push(Route.SeerrSearch) }, modifier = Modifier.onFocusChanged { lastFocused = it.isFocused }.focusMemory("hero/search"))
+        PillButton(label, { nav.openSeerr(item, requestNow = status <= 1) }, icon = icon, primary = true, modifier = primary, round = icon == Ic.Play && com.finmax.ui.components.roundPlay())
+        GhostButton("More info", { nav.push(Route.SeerrTitle(item)) }, modifier = Modifier.onFocusChanged { lastFocused = it.isFocused }.focusMemory("hero/info"))
     }
 }
 
@@ -453,7 +487,8 @@ private fun HeroInfo(item: SeerrItem, right: Boolean) {
         MetaLine(
             listOfNotNull(item.rating?.let { "★ %.1f".format(it) }, item.year),
             color = Fm.Text,
-            badge = seerrStatusLabel(SeerrRequests.of(item)),
+            // The button already says where a request stands; only "Watch now" leaves it out.
+            badge = SeerrRequests.of(item).let { s -> seerrStatusLabel(s).takeIf { s >= 5 && item.jellyfinId != null } },
         )
         Text(
             item.overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, maxLines = 3, overflow = TextOverflow.Ellipsis,
@@ -492,7 +527,7 @@ private fun RowsHeader(focused: SeerrItem?, genre: SeerrGenre?, modifier: Modifi
  */
 @Composable
 internal fun SeerrCard(item: SeerrItem, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
-    FocusTile(onClick = onClick, onFocused = onFocus, modifier = modifier) {
+    FocusTile(onClick = onClick, onFocused = onFocus, modifier = if (com.finmax.ui.Device.touch) modifier.arrive(item.key) else modifier) {
         item.poster?.let { AsyncImage(it, item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             ?: Text(item.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.Center).padding(8.dp))
         TypePill(item.isMovie, Modifier.align(Alignment.TopStart).padding(7.dp))

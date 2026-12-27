@@ -8,6 +8,7 @@ import com.finmax.holyarrs.HolyArrsBadCopy
 import com.finmax.holyarrs.HolyArrsCleanup
 import com.finmax.holyarrs.HolyArrsClient
 import com.finmax.holyarrs.HolyArrsDiscover
+import com.finmax.holyarrs.HolyArrsSubtitleChoices
 import com.finmax.holyarrs.HolyArrsSubtitles
 import com.finmax.holyarrs.HttpPort
 import com.finmax.holyarrs.HttpReply
@@ -15,6 +16,7 @@ import com.finmax.holyarrs.MediaFile
 import com.finmax.holyarrs.SecretPort
 import com.finmax.holyarrs.SubtitleFile
 import com.finmax.holyarrs.WatchedEpisode
+import com.finmax.holyarrs.WatchedVideo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,6 +95,15 @@ class HolyArrs(http: OkHttpClient, private val settings: SettingsStore, secure: 
         val movie = item.type == BaseItemKind.MOVIE
         val title = if (movie) item else repo().item(item.seriesId ?: return null)
         return subtitles.find(movie, title.tmdb() ?: return null, path)
+    }
+
+    val subtitleChoices = HolyArrsSubtitleChoices(client)
+
+    /** The file of [item] at [path], to pick other subtitles for; null when HolyArrs doesn't have it. */
+    suspend fun videoOf(item: BaseItemDto, path: String): WatchedVideo? {
+        val movie = item.type == BaseItemKind.MOVIE
+        val title = if (movie) item else repo().item(item.seriesId ?: return null)
+        return subtitleChoices.find(movie, title.tmdb() ?: return null, path)
     }
 
     val badCopy = HolyArrsBadCopy(client)

@@ -48,10 +48,10 @@ object Fm {
     val Error = Color(0xFFFF8A7A)
     val Success = Color(0xFF7FD9A0)
 
-    /** TV overscan-safe margins (≈5% of a 960×540 dp canvas). */
-    val SafeH = 48.dp
-    val SafeV = 27.dp
-    val CardGap = 16.dp
+    /** TV overscan-safe margins (≈5% of a 960×540 dp canvas); phones and tablets use smaller ones. */
+    val SafeH get() = com.finmax.ui.Device.margin
+    val SafeV get() = if (com.finmax.ui.Device.touch) com.finmax.ui.Device.top + 12.dp else 27.dp
+    val CardGap get() = if (com.finmax.ui.Device.narrow) 10.dp else 16.dp
 }
 
 /**
@@ -96,6 +96,15 @@ private val typography = Typography(
     labelSmall = TextStyle(fontFamily = WideFont, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp),
 )
 
+/** Held in the hand, reading sizes go up a step; the TV's are small because its canvas is only 960 dp wide. */
+private val touchTypography = typography.run {
+    fun TextStyle.up(by: Float = 1.14f) = copy(fontSize = fontSize * by, lineHeight = if (lineHeight.isSp) lineHeight * by else lineHeight)
+    copy(
+        titleLarge = titleLarge.up(1.1f), titleMedium = titleMedium.up(1.06f), titleSmall = titleSmall.up(), bodyLarge = bodyLarge.up(1.07f),
+        bodyMedium = bodyMedium.up(), bodySmall = bodySmall.up(), labelLarge = labelLarge.up(), labelMedium = labelMedium.up(), labelSmall = labelSmall.up(1.1f),
+    )
+}
+
 @Composable
 fun FinmaxTheme(content: @Composable () -> Unit) {
     MaterialTheme(
@@ -112,7 +121,7 @@ fun FinmaxTheme(content: @Composable () -> Unit) {
             border = Fm.Outline,
             error = Fm.Error,
         ),
-        typography = typography,
+        typography = if (com.finmax.ui.Device.touch) touchTypography else typography,
         content = content,
     )
 }

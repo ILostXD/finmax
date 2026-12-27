@@ -26,10 +26,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,13 +58,14 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
+import com.finmax.ui.components.Surface
 import androidx.tv.material3.Text
 import com.finmax.BuildConfig
 import com.finmax.FinmaxApp
@@ -74,7 +79,7 @@ import com.finmax.ui.components.BrandBackdrop
 import com.finmax.ui.components.Ic
 import com.finmax.ui.components.PillButton
 import com.finmax.ui.components.ScreensaverState
-import com.finmax.ui.components.TopBar
+import com.finmax.ui.components.BarPage
 import com.finmax.ui.components.holdUpStaysInside
 import com.finmax.ui.components.friendlyError
 import com.finmax.holyarrs.SignInResult
@@ -83,12 +88,13 @@ import com.finmax.ui.login.FmTextField
 import com.finmax.ui.theme.Fm
 import com.finmax.ui.components.focusMemory
 import com.finmax.ui.components.popoverBlur
+import com.finmax.ui.components.scrolled
 import com.finmax.update.Updater
 import com.finmax.ui.player.shadow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private fun <T> List<T>.after(v: T) = this[(indexOf(v) + 1).mod(size)]
+internal fun <T> List<T>.after(v: T) = this[(indexOf(v) + 1).mod(size)]
 
 /** Opens Settings on a given section (e.g. Discover's "Set up" link). */
 object SettingsLink {
@@ -100,13 +106,16 @@ enum class Section(val title: String, val blurb: String) {
     PLAYBACK("Playback", "Quality, frame rate, skipping and what plays next."),
     SUBTITLES("Subtitles", "Language and how subtitles look."),
     HOME("Home", "Which rows Home shows, and in what order."),
-    DETAILS("Details pages", "The video behind a title's page."),
+    DETAILS("Details pages", "The video on a title's page, and how Play buttons look everywhere."),
     SCREENSAVER("Screensaver", "Your library's artwork when the TV sits idle."),
     DISCOVER("Discover", "Seerr, for trending titles and requests."),
     BAZARR("Bazarr", "More subtitles and audio-based sync."),
     HOLYARRS("HolyArrs", "One app in place of Seerr, Bazarr, Sonarr and Radarr."),
     ABOUT("About & updates", "Version, device and app updates."),
 }
+
+/** Phones and tablets switch their own screen off. */
+private fun sections() = Section.entries.filter { !com.finmax.ui.Device.touch || it != Section.SCREENSAVER }
 
 @Composable
 private fun Section.icon(): ImageVector = when (this) {
@@ -129,6 +138,44 @@ fun SettingsScreen() {
     val linked = remember { SettingsLink.section != null }
     LaunchedEffect(Unit) { SettingsLink.section = null }
 
+    WithPicker {
+        // The bar's background is the same on every page: no grey glow behind it, and on touch plain black.
+        val touch = com.finmax.ui.Device.touch
+        if (!touch) BrandBackdrop(top = false)
+        var scrolled by remember { mutableStateOf<() -> Int>({ 0 }) }
+        BarPage(Route.Settings, { scrolled() }) { top ->
+            // A phone has room for one side at a time: the list of sections, then the one you open.
+            if (com.finmax.ui.Device.narrow) PhoneSettings(section, linked, top, { scrolled = it }) { section = it }
+            else Row(Modifier.fillMaxSize().padding(start = Fm.SafeH, end = Fm.SafeH, top = if (touch) 0.dp else 14.dp, bottom = if (touch) 0.dp else Fm.SafeV).holdUpStaysInside()) {
+                // Section list: focus picks the section, so the pane on the right follows the D-pad.
+                // Coming back from the pane (Left) lands on the open section, not the one level with the row.
+                val reqs = remember { Section.entries.associateWith { FocusRequester() } }
+                Column(
+                    Modifier.width(232.dp).focusProperties { onEnter = { reqs.getValue(section).requestFocus() } }.focusGroup()
+                        .then(if (com.finmax.ui.Device.touch) Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(top = top + 8.dp, bottom = 16.dp + com.finmax.ui.Device.bottom) else Modifier),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    sections().forEach { s ->
+                        NavItem(s, s == section, reqs.getValue(s), initial = s == section && !linked) { section = s }
+                    }
+                }
+                Spacer(Modifier.width(24.dp))
+                // A long thin pill between the sections and their settings.
+                Box(Modifier.fillMaxHeight().padding(top = top + 4.dp, bottom = 4.dp).width(4.dp).background(Color.White.copy(alpha = 0.1f), CircleShape))
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    AnimatedContent(section, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) }, label = "pane") { s ->
+                        Pane(s, focusFirst = linked && s == section, top, { scrolled = it })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A page with [PickRow]s on it: shows the open one's options over [content]. */
+@Composable
+internal fun WithPicker(content: @Composable () -> Unit) {
     val pick = SettingsPicker.open
     // Closing the picker hands focus back to the row that opened it (it would otherwise land on the top bar).
     var returnTo by remember { mutableStateOf<FocusRequester?>(null) }
@@ -140,34 +187,7 @@ fun SettingsScreen() {
         }
     }
     Box(Modifier.fillMaxSize()) {
-      Box(Modifier.fillMaxSize().popoverBlur(pick != null)) {
-        BrandBackdrop()
-        Column(Modifier.fillMaxSize()) {
-            TopBar(Route.Settings)
-            Row(Modifier.fillMaxSize().padding(start = Fm.SafeH, end = Fm.SafeH, top = 14.dp, bottom = Fm.SafeV).holdUpStaysInside()) {
-                // Section list: focus picks the section, so the pane on the right follows the D-pad.
-                // Coming back from the pane (Left) lands on the open section, not the one level with the row.
-                val reqs = remember { Section.entries.associateWith { FocusRequester() } }
-                Column(
-                    Modifier.width(232.dp).focusProperties { onEnter = { reqs.getValue(section).requestFocus() } }.focusGroup(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Section.entries.forEach { s ->
-                        NavItem(s, s == section, reqs.getValue(s), initial = s == section && !linked) { section = s }
-                    }
-                }
-                Spacer(Modifier.width(24.dp))
-                // A long thin pill between the sections and their settings.
-                Box(Modifier.fillMaxHeight().padding(vertical = 4.dp).width(4.dp).background(Color.White.copy(alpha = 0.1f), CircleShape))
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    AnimatedContent(section, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) }, label = "pane") { s ->
-                        Pane(s, focusFirst = linked && s == section)
-                    }
-                }
-            }
-        }
-      }
+        Box(Modifier.fillMaxSize().popoverBlur(pick != null)) { content() }
         pick?.let { p ->
             androidx.activity.compose.BackHandler { SettingsPicker.open = null }
             com.finmax.ui.library.SidePanel(p.title) {
@@ -184,6 +204,25 @@ fun SettingsScreen() {
     }
 }
 
+@Composable
+private fun PhoneSettings(section: Section, linked: Boolean, top: androidx.compose.ui.unit.Dp, onScroll: (() -> Int) -> Unit, onPick: (Section) -> Unit) {
+    var open by remember { mutableStateOf(linked) }
+    val scroll = rememberScrollState()
+    androidx.activity.compose.BackHandler(enabled = open) { open = false }
+    AnimatedContent(open, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) }, label = "phoneSettings") { showPane ->
+        if (showPane) Pane(section, focusFirst = false, top, onScroll) { open = false }
+        else Column(
+            Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 8.dp, end = 8.dp, top = top + 8.dp, bottom = 16.dp + com.finmax.ui.Device.bottom),
+        ) {
+            LaunchedEffect(Unit) { onScroll { scroll.value } }
+            Text("Settings", style = MaterialTheme.typography.displayMedium, modifier = Modifier.padding(start = 14.dp, bottom = 14.dp))
+            sections().forEach { s ->
+                NavItem(s, selected = false, req = remember { FocusRequester() }, initial = false, focusOpens = false) { onPick(s); open = true }
+            }
+        }
+    }
+}
+
 /** A setting's whole option list in a side panel, for lists too long to cycle through. */
 private class Pick(val title: String, val options: List<String>, val selected: Int, val back: FocusRequester, val onPick: (Int) -> Unit)
 
@@ -192,7 +231,7 @@ private object SettingsPicker {
 }
 
 @Composable
-private fun <T> PickRow(title: String, desc: String?, options: List<T>, current: T, label: (T) -> String, modifier: Modifier = Modifier, onPick: (T) -> Unit) {
+internal fun <T> PickRow(title: String, desc: String?, options: List<T>, current: T, label: (T) -> String, modifier: Modifier = Modifier, onPick: (T) -> Unit) {
     val back = remember { FocusRequester() }
     ChoiceRow(title, desc, label(current), modifier.focusRequester(back)) {
         SettingsPicker.open = Pick(title, options.map(label), options.indexOf(current), back) { onPick(options[it]) }
@@ -200,14 +239,14 @@ private fun <T> PickRow(title: String, desc: String?, options: List<T>, current:
 }
 
 @Composable
-private fun NavItem(s: Section, selected: Boolean, req: FocusRequester, initial: Boolean, onFocus: () -> Unit) {
+private fun NavItem(s: Section, selected: Boolean, req: FocusRequester, initial: Boolean, focusOpens: Boolean = true, onFocus: () -> Unit) {
     if (initial) LaunchedEffect(Unit) { delay(60); runCatching { req.requestFocus() } }
     var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onFocus,
         modifier = Modifier.fillMaxWidth().focusRequester(req).onFocusChanged {
             focused = it.isFocused
-            if (it.isFocused) onFocus()
+            if (it.isFocused && focusOpens) onFocus()
         },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(
@@ -217,18 +256,21 @@ private fun NavItem(s: Section, selected: Boolean, req: FocusRequester, initial:
             pressedContainerColor = Fm.Focus,
             pressedContentColor = Fm.OnFocus,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        focusedScale = 1.03f,
     ) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(s.icon(), null, Modifier.size(18.dp), tint = if (focused) Fm.OnFocus else if (selected) Fm.Accent else Fm.TextFaint)
-            Spacer(Modifier.width(12.dp))
-            Text(s.title, style = MaterialTheme.typography.titleSmall)
+        val touch = com.finmax.ui.Device.touch
+        Row(Modifier.heightIn(min = if (!touch) 0.dp else if (com.finmax.ui.Device.narrow) 62.dp else 54.dp).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(s.icon(), null, Modifier.size(if (touch) 24.dp else 18.dp), tint = if (focused) Fm.OnFocus else if (selected) Fm.Accent else Fm.TextFaint)
+            Spacer(Modifier.width(if (touch) 18.dp else 12.dp))
+            Text(s.title, style = if (com.finmax.ui.Device.narrow) MaterialTheme.typography.titleLarge else if (touch) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall)
+            // On a phone it opens a page of its own.
+            if (com.finmax.ui.Device.narrow) { Spacer(Modifier.weight(1f)); Icon(Ic.Chevron, null, Modifier.size(20.dp), tint = Fm.TextFaint) }
         }
     }
 }
 
 @Composable
-private fun Pane(s: Section, focusFirst: Boolean) {
+private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.Dp, onScroll: (() -> Int) -> Unit, onBack: (() -> Unit)? = null) {
     val app = FinmaxApp.instance
     val st by app.settings.state.collectAsState()
     fun set(block: (AppSettings) -> AppSettings) = app.settings.update(block)
@@ -236,12 +278,16 @@ private fun Pane(s: Section, focusFirst: Boolean) {
     val first = remember { FocusRequester() }
     if (focusFirst) LaunchedEffect(Unit) { delay(120); runCatching { first.requestFocus() } }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(Unit) { onScroll { list.scrolled() } }
     val scope = rememberCoroutineScope()
     // The first setting brings the page back to its top, so the title (and the subtitle preview,
     // which can't take focus) come back into view when you go up.
     val f = Modifier.focusRequester(first).onFocusChanged { if (it.isFocused) scope.launch { list.animateScrollToItem(0) } }
 
-    LazyColumn(state = list, contentPadding = PaddingValues(start = 4.dp, end = 4.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+    LazyColumn(state = list, contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = top, bottom = 28.dp + com.finmax.ui.Device.bottom), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxSize()) {
+        if (onBack != null) item {
+            Box(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 12.dp)) { com.finmax.ui.components.GhostButton("Settings", onBack, icon = Ic.Back) }
+        }
         item {
             Column(Modifier.padding(start = 18.dp, top = 2.dp, bottom = 14.dp)) {
                 Text(s.title, style = MaterialTheme.typography.headlineSmall)
@@ -256,6 +302,10 @@ private fun Pane(s: Section, focusFirst: Boolean) {
                         "Profiles, PINs & servers", "Signed in as ${session?.user?.name} on ${session?.server?.name}", Ic.Person, f,
                     ) { nav.push(Route.Profiles) }
                 }
+                item {
+                    ToggleRow("Choose a profile when finmax opens", "Off: straight to the last profile", st.askProfile) { set { it.copy(askProfile = !it.askProfile) } }
+                }
+                item { ActionRow("Go through the setup again", "The questions from the first start", Ic.Sliders) { set { it.copy(setupDone = false) } } }
             }
             Section.PLAYBACK -> {
                 item {
@@ -263,7 +313,7 @@ private fun Pane(s: Section, focusFirst: Boolean) {
                         set { it.copy(maxBitrateMbps = v) }
                     }
                 }
-                item {
+                if (!com.finmax.ui.Device.touch) item {
                     ToggleRow("Match the film's frame rate", "The TV switches to 24 Hz for films, so motion is smooth. The screen blanks a moment when it switches.", st.matchFrameRate) {
                         set { it.copy(matchFrameRate = !it.matchFrameRate) }
                     }
@@ -328,7 +378,10 @@ private fun Pane(s: Section, focusFirst: Boolean) {
                 }
             }
             Section.HOME -> {
-                item { ChoiceRow("Featured title text", "Where the big title sits at the top of Home", if (st.heroRight) "Right" else "Left", f) { set { it.copy(heroRight = !it.heroRight) } } }
+                if (com.finmax.ui.Device.bottomTabs) item {
+                    ChoiceRow("Tab bar", st.tabBar.about, st.tabBar.label, f) { set { it.copy(tabBar = com.finmax.data.TabBar.entries.after(it.tabBar)) } }
+                }
+                if (!com.finmax.ui.Device.touch) item { ChoiceRow("Featured title text", "Where the big title sits at the top of Home", if (st.heroRight) "Right" else "Left", f) { set { it.copy(heroRight = !it.heroRight) } } }
                 item {
                     ToggleRow("Next Up inside Continue Watching", "One row: what you're halfway through, then the next episode of your shows", st.homeMerge) {
                         set { it.copy(homeMerge = !it.homeMerge) }
@@ -341,6 +394,9 @@ private fun Pane(s: Section, focusFirst: Boolean) {
                     ChoiceRow("Background video", "Movies play the film itself behind their page, then carry on full screen", st.detailVideo.label, f) {
                         set { it.copy(detailVideo = com.finmax.data.DetailVideo.entries.after(it.detailVideo)) }
                     }
+                }
+                item {
+                    ChoiceRow("Play button", st.playStyle.about, st.playStyle.label) { set { it.copy(playStyle = com.finmax.data.PlayStyle.entries.after(it.playStyle)) } }
                 }
                 item { ToggleRow("Video sound", null, st.detailVideoSound) { set { it.copy(detailVideoSound = !it.detailVideoSound) } } }
             }
@@ -377,6 +433,9 @@ private fun Pane(s: Section, focusFirst: Boolean) {
 
 private val RowShape = RoundedCornerShape(14.dp)
 
+/** Where a row's text starts, after its icon. */
+private val RowTextStart get() = if (com.finmax.ui.Device.touch) 58.dp else 50.dp
+
 @Composable
 private fun SettingRow(
     title: String,
@@ -396,14 +455,15 @@ private fun SettingRow(
             pressedContainerColor = Fm.Focus,
             pressedContentColor = Fm.OnFocus,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
+        focusedScale = 1.015f,
     ) {
-        Row(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(32.dp)) {
-                iconFor(title)?.let { Icon(it, null, Modifier.size(18.dp), tint = if (focused) Fm.OnFocus else Fm.TextDim) }
+        val touch = com.finmax.ui.Device.touch
+        Row(Modifier.heightIn(min = if (touch) 64.dp else 0.dp).padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(RowTextStart - 18.dp)) {
+                iconFor(title)?.let { Icon(it, null, Modifier.size(if (touch) 22.dp else 18.dp), tint = if (focused) Fm.OnFocus else Fm.TextDim) }
             }
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(title, style = if (touch) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall)
                 if (desc != null) {
                     Text(desc, style = MaterialTheme.typography.bodySmall, color = if (focused) Fm.OnFocus.copy(alpha = 0.65f) else Fm.TextFaint, modifier = Modifier.padding(top = 2.dp))
                 }
@@ -415,7 +475,7 @@ private fun SettingRow(
 }
 
 @Composable
-private fun ChoiceRow(title: String, desc: String?, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) =
+internal fun ChoiceRow(title: String, desc: String?, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) =
     SettingRow(title, desc, modifier, onClick) { focused ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(value, style = MaterialTheme.typography.titleSmall, color = if (focused) Fm.OnFocus else Fm.Accent)
@@ -424,7 +484,7 @@ private fun ChoiceRow(title: String, desc: String?, value: String, modifier: Mod
     }
 
 @Composable
-private fun ToggleRow(title: String, desc: String?, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) =
+internal fun ToggleRow(title: String, desc: String?, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) =
     SettingRow(title, desc, modifier, onClick) { focused -> Switch(on, focused) }
 
 @Composable
@@ -437,6 +497,9 @@ private fun ActionRow(title: String, desc: String?, @Suppress("UNUSED_PARAMETER"
 @Composable
 private fun iconFor(title: String): ImageVector? = when {
     title.startsWith("Profiles") -> Ic.Users
+    title.startsWith("Choose a profile") -> Ic.Person
+    title.startsWith("Go through") -> Ic.Sliders
+    title == "Play button" -> Ic.Play
     title == "Streaming quality" -> Ic.Gauge
     title.startsWith("Match the film") -> Ic.Monitor
     title == "Player" -> Ic.Clapperboard
@@ -453,6 +516,7 @@ private fun iconFor(title: String): ImageVector? = when {
     title == "Timing step" -> Ic.TimerReset
     title.startsWith("Featured") -> Ic.PanelRight
     title.startsWith("Next Up inside") -> Ic.Merge
+    title == "Tab bar" -> Ic.PanelBottom
     title == "Background video" -> Ic.Video
     title == "Video sound" -> Ic.Volume
     title == "Start after" -> Ic.Clock
@@ -471,7 +535,7 @@ private fun Switch(on: Boolean, focused: Boolean) {
             else -> Color.White.copy(alpha = 0.18f)
         }, label = "track",
     )
-    val x by animateDpAsState(if (on) 18.dp else 0.dp, tween(160), label = "knob")
+    val x by animateDpAsState(if (on) 18.dp else 0.dp, com.finmax.ui.components.popSpring(), label = "knob")
     Box(Modifier.size(width = 42.dp, height = 24.dp).background(track, CircleShape).padding(3.dp)) {
         Box(Modifier.offset(x = x).size(18.dp).background(Color.White, CircleShape))
     }
@@ -479,25 +543,25 @@ private fun Switch(on: Boolean, focused: Boolean) {
 
 @Composable
 private fun Note(text: String) =
-    Text(text, style = MaterialTheme.typography.bodySmall, color = Fm.TextFaint, modifier = Modifier.padding(start = 50.dp, end = 18.dp, top = 10.dp, bottom = 10.dp))
+    Text(text, style = MaterialTheme.typography.bodySmall, color = Fm.TextFaint, modifier = Modifier.padding(start = RowTextStart, end = 18.dp, top = 10.dp, bottom = 10.dp))
 
-private fun segLabel(a: SegmentAction) = when (a) {
+internal fun segLabel(a: SegmentAction) = when (a) {
     SegmentAction.ASK -> "Show a skip button"
     SegmentAction.AUTO -> "Skip automatically"
     SegmentAction.OFF -> "Don't offer"
 }
 
-private val langs = listOf("", "eng", "spa", "fre", "ger", "ita", "por", "dut", "swe", "nor", "dan", "fin", "pol", "rus", "jpn", "kor", "chi", "ara", "hun", "ukr")
+internal val langs = listOf("", "eng", "spa", "fre", "ger", "ita", "por", "dut", "swe", "nor", "dan", "fin", "pol", "rus", "jpn", "kor", "chi", "ara", "hun", "ukr")
 
 @Suppress("DEPRECATION")
-private fun langLabel(code: String) =
+internal fun langLabel(code: String) =
     if (code.isEmpty()) "Server default" else java.util.Locale(code).getDisplayLanguage(java.util.Locale.ENGLISH).ifEmpty { code }
 
 // ---- Subtitle preview ---------------------------------------------------------------------------
 
 /** A small frame of "video" with a line styled the way the player will draw it. */
 @Composable
-private fun SubtitlePreview(st: AppSettings) {
+internal fun SubtitlePreview(st: AppSettings) {
     androidx.compose.foundation.layout.BoxWithConstraints(
         Modifier.padding(start = 18.dp, end = 18.dp, bottom = 10.dp).fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp))
             .background(Brush.linearGradient(listOf(Color(0xFF2B2140), Color(0xFF0F1A24), Color(0xFF3A2A1E)))),
@@ -530,7 +594,7 @@ private fun HomeRowsEditor(st: AppSettings) {
     val order = HomeRows.normalized(st.homeOrder)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            "Rows  ·  OK shows or hides  ·  → then ↑ ↓ moves",
+            if (com.finmax.ui.Device.touch) "Rows  ·  tap to show or hide" else "Rows  ·  OK shows or hides  ·  → then ↑ ↓ moves",
             style = MaterialTheme.typography.labelMedium, color = Fm.TextFaint, modifier = Modifier.padding(start = 50.dp, top = 14.dp, bottom = 4.dp),
         )
         order.forEach { k ->
@@ -577,7 +641,12 @@ private fun HomeRowsEditor(st: AppSettings) {
                     onClick = { if (!merged) app.settings.update { it.toggleRow(k) } },
                 ) { focused ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (focused || lifted) Icon(Ic.Move, null, Modifier.padding(end = 14.dp).size(16.dp), tint = if (focused) Fm.OnFocus.copy(alpha = 0.6f) else Fm.Accent)
+                        if (com.finmax.ui.Device.touch) {
+                            val i = order.indexOf(k)
+                            fun moveTo(to: Int) { if (to in order.indices) app.settings.update { it.copy(homeOrder = order.toMutableList().apply { add(to, removeAt(i)) }) } }
+                            com.finmax.ui.components.IconButton(Ic.Up, "Move up", { moveTo(i - 1) }, size = 44.dp)
+                            com.finmax.ui.components.IconButton(Ic.Down, "Move down", { moveTo(i + 1) }, Modifier.padding(start = 6.dp, end = 12.dp), size = 44.dp)
+                        } else if (focused || lifted) Icon(Ic.Move, null, Modifier.padding(end = 14.dp).size(16.dp), tint = if (focused) Fm.OnFocus.copy(alpha = 0.6f) else Fm.Accent)
                         Switch(on || merged, focused)
                     }
                 }
@@ -598,7 +667,7 @@ private fun SeerrSettings(first: Modifier) {
     ServiceForm(
         intro = "Discover uses Jellyseerr or Overseerr to show what's trending and let you request titles that aren't in your library. " +
             "Find the API key in Seerr → Settings → General.",
-        url = url, onUrl = { url = it }, urlLabel = "Seerr address (e.g. http://192.168.1.20:5055)",
+        url = url, onUrl = { url = it }, urlLabel = "Seerr address", example = "http://192.168.1.20:5055",
         key = key, onKey = { key = it }, status = status, first = first,
         onSave = {
             app.settings.update { it.copy(seerrUrl = url.trim()) }
@@ -625,7 +694,7 @@ private fun BazarrSettings(first: Modifier) {
     ServiceForm(
         intro = "Lets the subtitle assistant search Bazarr's providers, download alternatives and run Bazarr's audio-based sync. " +
             "Find the API key in Bazarr → Settings → General.",
-        url = url, onUrl = { url = it }, urlLabel = "Bazarr address (e.g. http://192.168.1.20:6767)",
+        url = url, onUrl = { url = it }, urlLabel = "Bazarr address", example = "http://192.168.1.20:6767",
         key = key, onKey = { key = it }, status = status, first = first,
         onSave = {
             app.settings.update { it.copy(bazarrUrl = url.trim()) }
@@ -703,7 +772,9 @@ private fun HolyArrsSettings(first: Modifier) {
         }
     }
 
-    Column(Modifier.padding(start = 50.dp, end = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    // Setting rows keep their usual place; text, fields and buttons line up with the page title.
+    val form = Modifier.padding(horizontal = 18.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(if (signedIn) 10.dp else 18.dp)) {
         val note: @Composable () -> Unit = {
             status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (it.startsWith("Failed")) Fm.Error else Fm.Success) }
         }
@@ -711,20 +782,20 @@ private fun HolyArrsSettings(first: Modifier) {
             val me = client.account
             Text(
                 "Signed in as ${me?.name.orEmpty()}" + if (me?.canManageLibrary == true) ", who can manage the library." else ".",
-                style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
+                style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, modifier = form.padding(bottom = 6.dp),
             )
-            Box(Modifier.offset(x = (-50).dp)) {
+            Box {
                 ToggleRow("Use HolyArrs for Discover", "Browse and request through HolyArrs instead of Seerr", st.discoverHolyArrs, first.focusRequester(next)) {
                     app.settings.update { it.copy(discoverHolyArrs = !it.discoverHolyArrs) }
                     com.finmax.ui.discover.SeerrRequests.status.clear() // the two services count differently
                 }
             }
-            if (me?.canManageLibrary == true) Box(Modifier.offset(x = (-50).dp)) {
+            if (me?.canManageLibrary == true) Box {
                 ToggleRow("Offer to delete what you've finished", "After a movie, a season or a show ends. It always asks first", st.offerCleanup) {
                     app.settings.update { it.copy(offerCleanup = !it.offerCleanup) }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            com.finmax.ui.components.WrapRow(form.padding(top = 12.dp), gap = 12.dp) {
                 PillButton("Test", { run("Testing…") { "Connected as ${app.holyArrs.discover.version()}" } })
                 PillButton("Sign out", {
                     run("Signing out…") {
@@ -741,10 +812,10 @@ private fun HolyArrsSettings(first: Modifier) {
         }
         Text(
             "HolyArrs replaces Sonarr, Radarr, Bazarr and Seerr. It checks your password itself, so finmax asks for it once and doesn't keep it.",
-            style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
+            style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, modifier = form.widthIn(max = FormWidth).padding(bottom = 12.dp),
         )
-        FmTextField(url, { url = it; ways = emptySet(); step = null }, "HolyArrs address (e.g. http://192.168.1.20:6262)", (if (ways.isEmpty()) first.focusRequester(next) else first).width(460.dp))
-        if (ways.isEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        FmTextField(url, { url = it; ways = emptySet(); step = null }, "HolyArrs address", form.then(if (ways.isEmpty()) first.focusRequester(next) else first).width(FormWidth), hint = "http://192.168.1.20:6262", keyboardType = KeyboardType.Uri)
+        if (ways.isEmpty()) com.finmax.ui.components.WrapRow(form.padding(top = 6.dp), gap = 12.dp) {
             PillButton("Continue", {
                 app.settings.update { it.copy(holyArrsUrl = url.trim()) }
                 run("Connecting…") {
@@ -757,7 +828,7 @@ private fun HolyArrsSettings(first: Modifier) {
             note()
         } else if (step == null) {
             val (known, way) = account ?: return@Column
-            if (accounts.size > 1) Box(Modifier.offset(x = (-50).dp)) {
+            if (accounts.size > 1) Box {
                 ChoiceRow(
                     "Account", "Who signs in to HolyArrs",
                     when {
@@ -767,18 +838,18 @@ private fun HolyArrsSettings(first: Modifier) {
                     },
                 ) { picked = (picked + 1) % accounts.size }
             }
-            if (known.isEmpty()) FmTextField(name, { name = it }, "Name", Modifier.focusRequester(next).width(460.dp))
+            if (known.isEmpty()) FmTextField(name, { name = it }, "Name", form.focusRequester(next).width(FormWidth))
             FmTextField(
                 password, { password = it }, if (known.isEmpty()) "Password" else "Jellyfin password for $known",
-                (if (known.isEmpty()) Modifier else Modifier.focusRequester(next)).width(460.dp), password = true, onDone = { signIn() },
+                (if (known.isEmpty()) form else form.focusRequester(next)).width(FormWidth), password = true, onDone = { signIn() },
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            com.finmax.ui.components.WrapRow(form.padding(top = 12.dp), gap = 12.dp) {
                 PillButton("Sign in", { signIn() }, primary = true)
                 note()
             }
         } else {
-            FmTextField(code, { code = it }, "Two-factor code", Modifier.focusRequester(next).width(460.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            FmTextField(code, { code = it }, "Two-factor code", form.focusRequester(next).width(FormWidth), hint = "123456", keyboardType = KeyboardType.Number)
+            com.finmax.ui.components.WrapRow(form.padding(top = 12.dp), gap = 12.dp) {
                 PillButton("Continue", { run("Checking…") { finished(client.enterCode(step!!, code.trim(), device)) } }, primary = true)
                 PillButton("Start again", { step = null; code = ""; status = null; moves++ })
                 note()
@@ -790,22 +861,28 @@ private fun HolyArrsSettings(first: Modifier) {
 @Composable
 private fun ServiceForm(
     intro: String,
-    url: String, onUrl: (String) -> Unit, urlLabel: String,
+    url: String, onUrl: (String) -> Unit, urlLabel: String, example: String,
     key: String, onKey: (String) -> Unit,
     status: String?, first: Modifier,
     onSave: () -> Unit, onRemove: () -> Unit,
 ) {
-    Column(Modifier.padding(start = 50.dp, end = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(intro, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim)
-        FmTextField(url, onUrl, urlLabel, first.width(460.dp))
-        FmTextField(key, onKey, "API key", Modifier.width(460.dp), password = true)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.padding(horizontal = 18.dp)) {
+        Text(intro, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, modifier = Modifier.widthIn(max = FormWidth))
+        Spacer(Modifier.height(22.dp))
+        FmTextField(url, onUrl, urlLabel, first.width(FormWidth), hint = example, keyboardType = KeyboardType.Uri)
+        Spacer(Modifier.height(18.dp))
+        FmTextField(key, onKey, "API key", Modifier.width(FormWidth), hint = "Paste or type the key", password = true)
+        Spacer(Modifier.height(24.dp))
+        com.finmax.ui.components.WrapRow(gap = 12.dp) {
             PillButton("Save & test", onSave, primary = true)
             if (url.isNotEmpty()) PillButton("Remove", onRemove)
             status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (it.startsWith("Failed")) Fm.Error else Fm.Success) }
         }
     }
 }
+
+/** Fields and the text above them share this width, and the page title's left edge. */
+private val FormWidth = 480.dp
 
 // ---- Updates ------------------------------------------------------------------------------------
 

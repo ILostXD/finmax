@@ -12,8 +12,8 @@ android {
         applicationId = "com.finmax"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
         // GitHub repo whose latest release is the app update (see update/Updater.kt).
         // TV boxes are ARM; the emulator ABIs would double the APK (mpv and FFmpeg are native).
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
@@ -66,6 +66,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
+    implementation("io.coil-kt.coil3:coil-svg:3.3.0")
 
     testImplementation("junit:junit:4.13.2")
 
@@ -85,6 +86,7 @@ tasks.withType<Test>().configureEach {
     if (project.hasProperty("screenshots")) {
         systemProperty("roborazzi.test.record", "true")
         maxHeapSize = "3g"
+        maxParallelForks = 2 // the TV and touch walks run side by side
     } else {
         exclude("**/screenshots/**")
     }

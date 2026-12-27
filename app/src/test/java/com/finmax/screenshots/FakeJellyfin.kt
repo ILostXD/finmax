@@ -228,6 +228,12 @@ class FakeJellyfin : Interceptor {
 
     // ---- HTTP -------------------------------------------------------------------------------
 
+    /** How long the server thinks about a series' next episode, in ms. */
+    @Volatile var nextUpDelay = 0L
+
+    /** What Seerr's trending and search answer, for tests that need Discover. */
+    @Volatile var seerr: ((path: String, page: Int) -> String)? = null
+
     override fun intercept(chain: Interceptor.Chain): Response {
         val req = chain.request()
         val url = req.url
@@ -243,16 +249,17 @@ class FakeJellyfin : Interceptor {
         fun <T> obj(s: KSerializer<T>, v: T) = ok(req, json.encodeToString(s, v))
 
         return when {
+            path.startsWith("/api/v1/") && seerr != null -> ok(req, seerr!!(path, q("page")?.toInt() ?: 1))
             seg.size >= 4 && seg[0] == "Items" && seg[2] == "Images" -> image(req, UUID.fromString(seg[1].withDashes()), seg[3])
             path == "/System/Info/Public" -> obj(PublicSystemInfo.serializer(), PublicSystemInfo(serverName = "Living Room", version = "10.11.0", id = serverId, startupWizardCompleted = true, productName = "Jellyfin Server"))
             path == "/Users/Public" -> obj(ListSerializer(UserDto.serializer()), listOf(user("Alex"), user("Sam")))
-            path == "/Users/AuthenticateByName" -> obj(AuthenticationResult.serializer(), AuthenticationResult(user = user("Alex"), accessToken = "preview-token", serverId = serverId))
+            path == "/Users/AuthenticateByName" -> obj(AuthenticationResult.serializer(), AuthenticationResult(user = user(Regex("\"Username\":\"(\\w+)\"").find(okio.Buffer().also { req.body?.writeTo(it) }.readUtf8())?.groupValues?.get(1) ?: "Alex"), accessToken = "preview-token", serverId = serverId))
             path == "/QuickConnect/Enabled" -> ok(req, "true")
             path == "/QuickConnect/Initiate" -> obj(QuickConnectResult.serializer(), QuickConnectResult(authenticated = false, secret = "s", code = "482913", deviceId = "d", deviceName = "Preview TV", appName = "FINMAX", appVersion = "0.1.0", dateAdded = LocalDateTime.now()))
             path == "/QuickConnect/Connect" -> obj(QuickConnectResult.serializer(), QuickConnectResult(authenticated = false, secret = "s", code = "482913", deviceId = "d", deviceName = "Preview TV", appName = "FINMAX", appVersion = "0.1.0", dateAdded = LocalDateTime.now()))
             path == "/UserViews" -> result(listOf(moviesView, showsView, collectionsView))
             path == "/UserItems/Resume" -> result(resume)
-            path == "/Shows/NextUp" -> result(q("seriesId")?.let { sid -> nextUp.filter { it.seriesId.toString().replace("-", "") == sid.replace("-", "") } } ?: nextUp)
+            path == "/Shows/NextUp" -> result(q("seriesId")?.let { sid -> Thread.sleep(nextUpDelay); nextUp.filter { it.seriesId.toString().replace("-", "") == sid.replace("-", "") } } ?: nextUp)
             path == "/Items/Latest" -> list(if (q("parentId")?.replace("-", "") == showsView.id.toString().replace("-", "")) shows else movies.reversed().take(10))
             path == "/Movies/Recommendations" -> obj(
                 ListSerializer(RecommendationDto.serializer()),

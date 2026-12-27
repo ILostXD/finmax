@@ -81,9 +81,9 @@ private const val CARRIED_CLIP_MS = 20_000L
  * @param playing false pauses and hides the video (e.g. the page has scrolled past the header).
  * @param reveal false loads and buffers the video but keeps it hidden and paused.
  * @param resumeMs play the title itself from here instead of a trailer or clips (Continue Watching).
- * @param onHandOff with [resumeMs]: called after [HAND_OFF_MS] of playback. Calling the `handOver`
+ * @param onHandOff with [resumeMs]: called after [handOffMs] of playback. Calling the `handOver`
  *   it gets parks this still-playing player in [PreviewHandOff] for the player screen to adopt and
- *   returns its position, so playback carries on instead of restarting.
+ *   returns its position, so playback carries on instead of restarting (-1: the player is gone by now).
  * @param fit 0 crops the video to fill the box, 1 letterboxes it like the player does (hand-off).
  * @param carryOver asked when the page leaves the screen: true parks the playing video in
  *   [PreviewHandOff] for the next page (Home card -> details) instead of stopping it.
@@ -102,6 +102,8 @@ fun AmbientVideo(
     onHandOff: ((handOver: () -> Long) -> Unit)? = null,
     reveal: Boolean = true,
     fit: Float = 0f,
+    handOffMs: Long = HAND_OFF_MS,
+    muted: Boolean = false,
     carryOver: () -> Boolean = { false },
 ) {
     if (LocalInspectionMode.current) return // previews and screenshot tests: artwork only
@@ -109,7 +111,7 @@ fun AmbientVideo(
     val app = FinmaxApp.instance
     val settings by app.settings.state.collectAsState()
     val mode = settings.detailVideo
-    val sound = settings.detailVideoSound
+    val sound = settings.detailVideoSound && !muted
     val context = LocalContext.current
     val nav = LocalNav.current
     val entry = LocalEntry.current
@@ -174,6 +176,7 @@ fun AmbientVideo(
         withContext(Dispatchers.Main.immediate) {
             p.setVideoTextureView(view)
             fun handOff() = onHandOff?.invoke {
+                if (player !== p) return@invoke -1L
                 handedOver = true
                 PreviewHandOff.put(item.id, p, film = true)
                 p.currentPosition
@@ -188,7 +191,7 @@ fun AmbientVideo(
                 delay(200)
                 snapIn = false
                 if (parked.film) {
-                    delay(HAND_OFF_MS)
+                    delay(handOffMs)
                     handOff()
                 } else {
                     delay(CARRIED_CLIP_MS)
@@ -215,7 +218,7 @@ fun AmbientVideo(
                 delay(350) // past the post-seek keyframe smear
                 shown = true
                 if (onHandOff != null) {
-                    delay(HAND_OFF_MS)
+                    delay(handOffMs)
                     handOff()
                 }
                 return@withContext
@@ -247,6 +250,7 @@ fun AmbientVideo(
         }
     }
 
+    LaunchedEffect(player, sound) { player?.volume = if (sound) 1f else 0f }
     LaunchedEffect(player, playing) { player?.playWhenReady = playing }
 
     if (mode == DetailVideo.OFF) return
@@ -305,7 +309,8 @@ private fun newPlayer(context: android.content.Context, app: FinmaxApp, sound: B
     p.volume = if (sound) 1f else 0f
     p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !sound)
+        // Phones have a sound button on the page, which must not make the player load again.
+        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !sound && !com.finmax.ui.Device.touch)
         .setPreferredAudioLanguage(app.settings.current.preferredAudioLang.ifEmpty { null })
         .build()
     return p

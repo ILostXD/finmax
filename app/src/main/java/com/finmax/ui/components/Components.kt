@@ -1,5 +1,8 @@
 package com.finmax.ui.components
 
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import kotlin.math.roundToInt
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -67,6 +71,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,9 +84,13 @@ import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import coil3.compose.AsyncImage
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.layout
 import com.finmax.FinmaxApp
 import com.finmax.ui.LocalEntry
 import com.finmax.ui.theme.Fm
@@ -173,7 +185,11 @@ fun PillButton(
     icon: ImageVector? = null,
     primary: Boolean = false,
     enabled: Boolean = true,
+    /** Only the icon, in a bigger circle; [text] is still read out. The same button either way, so switching keeps the focus. */
+    round: Boolean = false,
 ) {
+    // By finger there is no focus to turn the main action white, so it rests white.
+    val filled = primary && com.finmax.ui.Device.touch
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -181,18 +197,20 @@ fun PillButton(
         shape = ClickableSurfaceDefaults.shape(ButtonShape),
         colors = ClickableSurfaceDefaults.colors(
             // Every button rests on the same translucent fill and turns white when focused.
-            containerColor = Color.White.copy(alpha = 0.08f),
-            contentColor = Fm.Text,
+            containerColor = if (filled) Fm.Focus else Color.White.copy(alpha = 0.08f),
+            contentColor = if (filled) Fm.OnFocus else Fm.Text,
             focusedContainerColor = Fm.Focus,
             focusedContentColor = Fm.OnFocus,
             disabledContainerColor = Color.White.copy(alpha = 0.04f),
             disabledContentColor = Fm.TextFaint,
-            pressedContainerColor = Fm.Focus,
+            pressedContainerColor = if (filled) Fm.Mist else Fm.Focus,
             pressedContentColor = Fm.OnFocus,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.1f),
+        focusedScale = 1.1f,
     ) {
-        Row(
+        if (round && icon != null) Box(Modifier.size(RoundPlay), contentAlignment = Alignment.Center) {
+            MorphIcon(icon, text, Modifier.size(RoundPlay * 0.5f))
+        } else Row(
             Modifier.height(ButtonHeight).padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -202,6 +220,19 @@ fun PillButton(
         }
     }
 }
+
+private val RoundPlay = 60.dp
+/** The height of a row with a play button in it, whichever style it has, so nothing around it moves. */
+val PlayRowHeight = RoundPlay
+
+/** Whether play buttons are round, without text (Settings → Details pages → Play button). */
+@Composable
+fun roundPlay() = com.finmax.FinmaxApp.instance.settings.state.collectAsState().value.playStyle == com.finmax.data.PlayStyle.ROUND
+
+/** Every button that starts something playing, in the style the user picked. */
+@Composable
+fun PlayButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) =
+    PillButton(label, onClick, modifier, icon = Ic.Play, primary = true, round = roundPlay())
 
 /**
  * Editorial text action ("LEARN MORE  ⟶" in the reference art): tracked uppercase label with a
@@ -228,7 +259,7 @@ fun GhostButton(
             pressedContainerColor = Fm.Focus,
             pressedContentColor = Fm.OnFocus,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.1f),
+        focusedScale = 1.1f,
     ) {
         Row(
             Modifier.height(ButtonHeight).padding(horizontal = 20.dp),
@@ -247,22 +278,87 @@ fun GhostButton(
 /** Height shared by every pill and icon button, so a row of actions lines up. */
 val ButtonHeight = 44.dp
 
+/** Height of [Segments]; a round button beside them matches it. */
+val SegmentsHeight = 44.dp
+
+/** Width over height of the logos seen so far, so one shown again has its size from the start. */
+private val logoShapes = HashMap<String, Float>()
+
+/** A title's logo at its own size inside the given limits, so whatever sits above it stays close. */
+@Composable
+fun TitleLogo(url: String, name: String?, maxWidth: Dp, maxHeight: Dp, modifier: Modifier = Modifier) {
+    var shape by remember(url) { mutableStateOf(logoShapes[url]) }
+    AsyncImage(
+        url, name, contentScale = ContentScale.Fit,
+        onSuccess = {
+            val s = it.painter.intrinsicSize
+            if (s.isSpecified && s.height > 0f) { logoShapes[url] = s.width / s.height; shape = s.width / s.height }
+        },
+        modifier = modifier.layout { m, c ->
+            val w = minOf(maxWidth.roundToPx(), c.maxWidth)
+            val h = maxHeight.roundToPx()
+            val r = shape ?: (w.toFloat() / h)
+            val p = m.measure(if (r > w.toFloat() / h) Constraints.fixed(w, (w / r).roundToInt()) else Constraints.fixed((h * r).roundToInt(), h))
+            layout(p.width, p.height) { p.place(0, 0) }
+        },
+    )
+}
+
+/** A few exclusive choices in one pill, the current one lit. [stretch] shares out the whole width. */
+@Composable
+fun <T> Segments(options: List<T>, selected: T, label: (T) -> String, modifier: Modifier = Modifier, stretch: Boolean = false, onPick: (T) -> Unit) {
+    // The lit part glides to the option picked. Pixels: x is its left edge, y its width.
+    val spots = remember { androidx.compose.runtime.mutableStateMapOf<Int, Offset>() }
+    val spot = spots[options.indexOf(selected)]
+    val lit = remember { mutableStateOf<androidx.compose.animation.core.Animatable<Offset, androidx.compose.animation.core.AnimationVector2D>?>(null) }
+    LaunchedEffect(spot) {
+        if (spot == null) return@LaunchedEffect
+        lit.value?.animateTo(spot, glideSpring()) ?: run { lit.value = androidx.compose.animation.core.Animatable(spot, Offset.VectorConverter) }
+    }
+    Row(
+        modifier.height(SegmentsHeight).background(Color.White.copy(alpha = 0.08f), ButtonShape).drawBehind {
+            lit.value?.value?.let { drawRoundRect(Color.White.copy(alpha = 0.14f), Offset(it.x, 0f), androidx.compose.ui.geometry.Size(it.y, size.height), androidx.compose.ui.geometry.CornerRadius(size.height / 2)) }
+        },
+    ) {
+        options.forEachIndexed { i, o ->
+            val on = o == selected
+            Surface(
+                onClick = { onPick(o) },
+                modifier = (if (stretch) Modifier.weight(1f) else Modifier).onPlaced { c -> spots[i] = Offset(c.positionInParent().x, c.size.width.toFloat()) }.semantics { this.selected = on; role = Role.Tab },
+                shape = ClickableSurfaceDefaults.shape(ButtonShape),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = Color.Transparent, contentColor = if (on) Fm.Text else Fm.TextDim,
+                    focusedContainerColor = Fm.Focus, focusedContentColor = Fm.OnFocus,
+                    pressedContainerColor = Fm.Focus, pressedContentColor = Fm.OnFocus,
+                ),
+                focusedScale = 1.05f,
+            ) {
+                Box((if (stretch) Modifier.fillMaxWidth() else Modifier).height(SegmentsHeight).padding(horizontal = if (stretch) 0.dp else 20.dp), contentAlignment = Alignment.Center) {
+                    Text(label(o), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
 /** Round icon action, [size] across (pills' height by default; the top bar uses its tabs' height). */
 @Composable
-fun IconButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false, size: Dp = ButtonHeight) {
+fun IconButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false, size: Dp = ButtonHeight, primary: Boolean = false) {
+    // By finger there is no focus to turn the main action white, so it rests white.
+    val filled = primary && com.finmax.ui.Device.touch
     Surface(
         onClick = onClick,
         modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(CircleShape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.White.copy(alpha = 0.08f),
-            contentColor = if (active) Fm.Accent else Fm.Text,
+            containerColor = if (filled) Fm.Focus else Color.White.copy(alpha = 0.08f),
+            contentColor = if (filled) Fm.OnFocus else if (active) Fm.Accent else Fm.Text,
             focusedContainerColor = Fm.Focus,
             focusedContentColor = Fm.OnFocus,
             pressedContainerColor = Fm.Focus,
             pressedContentColor = Fm.OnFocus,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.15f),
+        focusedScale = 1.15f,
     ) {
         Box(Modifier.size(size), contentAlignment = Alignment.Center) {
             MorphIcon(icon, label, Modifier.size(size * 0.5f), key = active)
@@ -280,14 +376,14 @@ fun MorphIcon(icon: ImageVector, contentDescription: String?, modifier: Modifier
     androidx.compose.animation.AnimatedContent(
         targetState = icon to key,
         transitionSpec = {
-            (fadeIn(tween(200, 60)) + androidx.compose.animation.scaleIn(tween(320, 60, FastOutSlowInEasing), initialScale = 0.3f)) togetherWith
+            (fadeIn(tween(200, 60)) + androidx.compose.animation.scaleIn(popSpring(), initialScale = 0.3f)) togetherWith
                 (fadeOut(tween(160)) + androidx.compose.animation.scaleOut(tween(220, easing = FastOutSlowInEasing), targetScale = 0.3f)) using
                 androidx.compose.animation.SizeTransform(clip = false)
         },
         contentAlignment = Alignment.Center,
         label = "morph",
     ) { (ic, _) ->
-        val turn by transition.animateFloat({ tween(320, easing = FastOutSlowInEasing) }, label = "turn") {
+        val turn by transition.animateFloat({ popSpring() }, label = "turn") {
             when (it) {
                 androidx.compose.animation.EnterExitState.PreEnter -> -90f
                 androidx.compose.animation.EnterExitState.Visible -> 0f
@@ -316,8 +412,9 @@ fun FocusTile(
         modifier = modifier.onFocusChanged { if (it.isFocused) onFocused?.invoke() },
         shape = ClickableSurfaceDefaults.shape(shape),
         colors = ClickableSurfaceDefaults.colors(containerColor = Fm.Surface, focusedContainerColor = Fm.SurfaceHigh, pressedContainerColor = Fm.SurfaceHigh),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = focusedScale),
+        focusedScale = focusedScale,
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(2.5.dp, Fm.Focus), shape = shape)),
+        card = true,
         glow = if (glow) ClickableSurfaceDefaults.glow(focusedGlow = Glow(Fm.Amethyst.copy(alpha = 0.6f), 16.dp)) else ClickableSurfaceDefaults.glow(),
         content = content,
     )
@@ -362,7 +459,7 @@ fun MediaCard(
         onLongClick = onLongClick,
         focusedScale = focusedScale,
         glow = glow,
-        modifier = modifier.width(width).aspectRatio(if (style == CardStyle.LANDSCAPE) 16f / 9f else 2f / 3f),
+        modifier = modifier.arrive(item.id).width(width).aspectRatio(if (style == CardStyle.LANDSCAPE) 16f / 9f else 2f / 3f),
     ) {
         if (url != null) {
             AsyncImage(model = url, contentDescription = item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -447,7 +544,7 @@ fun MediaRow(
                 MediaCard(
                     item = item,
                     style = style,
-                    width = cardWidth ?: if (style == CardStyle.LANDSCAPE) 248.dp else 140.dp,
+                    width = cardWidth ?: if (style == CardStyle.LANDSCAPE) 248.dp else posterWidth(140.dp),
                     onClick = { onOpen(item) },
                     onFocused = { onFocused?.invoke(item) },
                     modifier = Modifier.focusMemory("$rowKey/${item.id}", initial = initialFocus && item == items.first()).playKey(item, nav),
@@ -519,7 +616,7 @@ fun MessagePanel(
     onAction: (() -> Unit)? = null,
 ) {
     Column(
-        modifier.fillMaxWidth().padding(48.dp),
+        modifier.fillMaxWidth().padding(if (com.finmax.ui.Device.narrow) 24.dp else 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -573,7 +670,7 @@ fun GlassBackdrop(
             return@Box
         }
         if (live) {
-            LiveGlass(url, textSide, dim, sharp, blur, reach, clear, frost, bottomFade)
+            LiveGlass(url, soft, textSide, dim, sharp, blur, reach, clear, frost, bottomFade)
             return@Box
         }
         StaticGlass(url, soft, textSide, dim, sharp, blur, reach, clear, bottomFade)
@@ -628,16 +725,21 @@ private fun StaticGlass(
 
 private const val GlassDownscale = 8f
 
+/** Android can only blur what is on screen since version 12; before that a blurred layer shows up as plain blocks. */
+internal var canBlurLive = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+
 /** [GlassBackdrop] with live glass: art and video are recorded once and drawn blurred, then sharp and masked. */
 @Composable
 private fun LiveGlass(
-    url: String, textSide: Alignment.Horizontal, dim: Float, sharp: @Composable BoxScope.() -> Unit,
+    url: String, soft: String?, textSide: Alignment.Horizontal, dim: Float, sharp: @Composable BoxScope.() -> Unit,
     blur: Dp, reach: Float, clear: Float, frost: Float, bottomFade: ClosedFloatingPointRange<Float>,
 ) {
     // Glass copies, each recorded at 1/8 size: across the screen, at the bottom edge, and unmasked for frost.
     val acrossLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val bottomLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val frostLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    // Older Android: the glass is the still art, blurred once in software, instead of what is behind it.
+    val stillLayer = if (canBlurLive) null else androidx.compose.ui.graphics.rememberGraphicsLayer()
     val blurPx = with(androidx.compose.ui.platform.LocalDensity.current) { blur.toPx() }
     val right = textSide == Alignment.End
     Box(
@@ -660,13 +762,13 @@ private fun LiveGlass(
                 else Brush.horizontalGradient(0f to Fm.Bg.copy(alpha = 0.5f), (0.6f + reach) to Color.Transparent, startX = 0f, endX = w)
             fun coat(layer: androidx.compose.ui.graphics.layer.GraphicsLayer, sharpMask: Brush?, alpha: Float) {
                 if (alpha <= 0f) return
-                layer.renderEffect = effect
+                if (stillLayer == null) layer.renderEffect = effect
                 // Its own buffer, or the DstOut cut below would cut into the screen behind it.
                 layer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
                 layer.alpha = alpha
                 layer.record(size = small) {
                     scale(1f / k, 1f / k, pivot = Offset.Zero) {
-                        this@drawWithContent.drawContent()
+                        if (stillLayer != null) drawLayer(stillLayer) else this@drawWithContent.drawContent()
                         drawRect(Fm.Bg.copy(alpha = 0.42f), size = full)
                         drawRect(shade, size = full)
                         // Cut the glass away where the sharp picture shows.
@@ -691,6 +793,8 @@ private fun LiveGlass(
     ) {
         AsyncImage(url, null, contentScale = ContentScale.Crop, alignment = Alignment.Center, modifier = Modifier.fillMaxSize())
         sharp()
+        // Only recorded, for the coats above; it never shows by itself.
+        if (stillLayer != null) BlurredImage(soft ?: url, blur, Modifier.fillMaxSize().drawWithContent { stillLayer.record { this@drawWithContent.drawContent() } })
     }
 }
 
@@ -720,11 +824,11 @@ fun GlassPanelBackground(soft: String?, fromRight: Dp, modifier: Modifier = Modi
  * bottom right. Used where there is no artwork (sign-in, profiles, empty states).
  */
 @Composable
-fun BrandBackdrop(modifier: Modifier = Modifier) {
+fun BrandBackdrop(modifier: Modifier = Modifier, top: Boolean = true) {
     Box(
         modifier.fillMaxSize().background(Fm.Bg).drawBehind {
             drawRect(Brush.radialGradient(listOf(Fm.Amethyst.copy(alpha = 0.7f), Color.Transparent), center = Offset(size.width * 0.9f, size.height * 1.05f), radius = size.width * 0.6f))
-            drawRect(Brush.radialGradient(listOf(Fm.Mist.copy(alpha = 0.10f), Color.Transparent), center = Offset(size.width * 0.05f, size.height * 0.0f), radius = size.width * 0.45f))
+            if (top) drawRect(Brush.radialGradient(listOf(Fm.Mist.copy(alpha = 0.10f), Color.Transparent), center = Offset(size.width * 0.05f, size.height * 0.0f), radius = size.width * 0.45f))
         },
     )
 }

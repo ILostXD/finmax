@@ -98,6 +98,7 @@ import com.finmax.playback.PlayRequest
 import com.finmax.playback.PlayerController
 import com.finmax.playback.DisplayModes
 import com.finmax.playback.findActivity
+import com.finmax.subtitles.SubtitlePicker
 import com.finmax.subtitles.SubtitleSaver
 import com.finmax.subtitles.SyncAssistant
 import com.finmax.subtitles.isTextSubtitle
@@ -111,7 +112,7 @@ import kotlinx.coroutines.delay
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.MediaSegmentType
 
-enum class Panel { NONE, TRACKS, OPTIONS, SUBTITLES, SPEED, ASSISTANT, LINES, SAVE_TIMING, QUEUE, REPORT }
+enum class Panel { NONE, TRACKS, OPTIONS, SUBTITLES, SPEED, ASSISTANT, LINES, SAVE_TIMING, QUEUE, REPORT, BAD_SUBTITLES, REPORT_SUBTITLES }
 
 /** Paused and left alone this long, the controls give way to the title over a darkened picture. */
 private const val REST_MS = 10_000L
@@ -138,8 +139,13 @@ fun PlayerScreen(route: Route.Player) {
     }
     val assistant = remember(pc) { SyncAssistant(app, session, pc, scope) }
     val saver = remember(pc) { SubtitleSaver(app, pc, scope) }
+    val picker = remember(pc) { SubtitlePicker(app, pc, scope) }
+    LaunchedEffect(pc.cues) {
+        if (pc.cues != null && canReport(pc) && picker.coversOnlySomeLines) pc.notice = "These subtitles may only cover the foreign-language parts"
+    }
     val settings = app.settings.current
 
+    val touch = com.finmax.ui.Device.touch
     // Arriving from a Home preview (it hands over its playing player): no controls, the picture
     // just carries on full screen.
     val handOff = route.startMs != null
@@ -176,7 +182,7 @@ fun PlayerScreen(route: Route.Player) {
     // HDMI link resyncs; the next episode keeps the mode, leaving the player restores the TV's own.
     val activity = remember(context) { context.findActivity() }
     LaunchedEffect(pc.source?.id) {
-        if (!settings.matchFrameRate || activity == null) return@LaunchedEffect
+        if (com.finmax.ui.Device.touch || !settings.matchFrameRate || activity == null) return@LaunchedEffect
         val v = pc.source?.mediaStreams?.firstOrNull { it.type == org.jellyfin.sdk.model.api.MediaStreamType.VIDEO } ?: return@LaunchedEffect
         val fps = v.realFrameRate ?: v.averageFrameRate ?: return@LaunchedEffect
         val display = activity.window.decorView.display ?: return@LaunchedEffect
@@ -186,6 +192,7 @@ fun PlayerScreen(route: Route.Player) {
         DisplayModes.switchTo(activity, fps)
         pc.player.play()
     }
+    if (com.finmax.ui.Device.touch && activity != null) TouchPlayerWindow(activity) { nav.top.route !is Route.Player }
     DisposableEffect(Unit) {
         onDispose { if (activity != null && nav.top.route !is Route.Player) DisplayModes.reset(activity) }
     }
@@ -206,7 +213,7 @@ fun PlayerScreen(route: Route.Player) {
     LaunchedEffect(pc) {
         while (true) {
             position = pc.positionMs
-            if (controls && panel == Panel.NONE && !info && pc.isPlaying && System.currentTimeMillis() - lastInput > 6_000) controls = false
+            if (controls && panel == Panel.NONE && !info && pc.isPlaying && System.currentTimeMillis() - lastInput > (if (touch) 4_000 else 6_000)) controls = false
             delay(250)
         }
     }
@@ -417,6 +424,16 @@ fun PlayerScreen(route: Route.Player) {
             modifier = Modifier.fillMaxSize(),
         )
 
+        if (touch) TapLayer(
+            onTap = {
+                lastInput = System.currentTimeMillis()
+                autoplayStreak = 0
+                resting = false
+                if (info) info = false else controls = !controls
+            },
+            onSkip = { by -> pc.player.seekTo((pc.positionMs + by).coerceIn(0, duration.coerceAtLeast(0))) },
+        )
+
         // Subtitles step aside for the scrub view and the spinner.
         if (scrub == null && !spinner) SubtitleOverlay(pc, liftForControls = controls)
 
@@ -444,7 +461,11 @@ fun PlayerScreen(route: Route.Player) {
         }
 
         AnimatedVisibility(controls && !spinner && scrub == null && panel != Panel.LINES, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
-            Controls(
+            if (touch) TouchControls(
+                pc, position, duration, onUse = { lastInput = System.currentTimeMillis(); autoplayStreak = 0; resting = false },
+                thumb = { ms -> trick?.let { Thumb(it, ms) } },
+                chips = { TrackChips(pc, { panel = it }, ::playNext) }, onBack = ::close,
+            ) else Controls(
                 pc, position, duration, playReq, onPlayFocus = { playFocused = it },
                 onPanel = { panel = it }, onBack = ::close, onNext = ::playNext,
             )
@@ -458,7 +479,7 @@ fun PlayerScreen(route: Route.Player) {
                     pc.player.seekTo(segment.endTicks / 10_000)
                 },
                 primary = true,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 64.dp, bottom = 64.dp).focusRequester(skipReq),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = if (touch) Fm.SafeH + 16.dp else 64.dp, bottom = 64.dp).focusRequester(skipReq),
             )
         }
 
@@ -471,7 +492,7 @@ fun PlayerScreen(route: Route.Player) {
                 onPlay = { autoplayStreak = 0; playNext() },
                 onAuto = { autoplayStreak++; playNext() },
                 onDismiss = { upNextDismissed = true; if (pc.ended) close() },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 56.dp, bottom = if (controls) 170.dp else 56.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = if (touch) Fm.SafeH else 56.dp, bottom = if (controls) (if (touch) 128.dp else 170.dp) else if (touch) 24.dp else 56.dp),
             )
         }
 
@@ -492,6 +513,8 @@ fun PlayerScreen(route: Route.Player) {
             Panel.LINES -> LineSyncPanel(pc, assistant, onDone = { panel = if (saver.canSave) Panel.SAVE_TIMING else Panel.SUBTITLES })
             Panel.SAVE_TIMING -> SaveTimingPanel(pc, saver, onClose = { panel = Panel.NONE })
             Panel.REPORT -> pc.item?.let { com.finmax.ui.components.ReportPanel(it, pc.source?.path, remember { pc.positionMs }, onClose = { panel = Panel.NONE }) }
+            Panel.BAD_SUBTITLES -> BadSubtitlesPanel(pc, picker, onTiming = { panel = Panel.SUBTITLES }, onReport = { panel = Panel.REPORT_SUBTITLES }, onClose = { panel = Panel.NONE })
+            Panel.REPORT_SUBTITLES -> pc.item?.let { com.finmax.ui.components.ReportPanel(it, pc.source?.path, remember { pc.positionMs }, com.finmax.holyarrs.ProblemKind.SUBTITLES) { panel = Panel.NONE } }
             Panel.NONE -> Unit
         }
 
@@ -500,7 +523,7 @@ fun PlayerScreen(route: Route.Player) {
             Text(
                 n, style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 28.dp)
-                    .background(Fm.Surface.copy(alpha = 0.92f), RoundedCornerShape(50)).padding(horizontal = 18.dp, vertical = 8.dp),
+                    .background(Fm.Bg.copy(alpha = 0.78f), RoundedCornerShape(50)).padding(horizontal = 18.dp, vertical = 8.dp),
             )
         }
 
@@ -550,17 +573,21 @@ private fun SubtitleOverlay(pc: PlayerController, liftForControls: Boolean) {
         }
     }
     val t = text ?: return
-    Box(Modifier.fillMaxSize().padding(bottom = if (liftForControls) 180.dp else (540 * s.subtitleBottomPct / 100).dp), contentAlignment = Alignment.BottomCenter) {
+    val d = com.finmax.ui.Device
+    // Sized for a 540 dp high TV; a phone held close needs less, a tablet a little more.
+    val scale = s.subtitleScale * if (d.touch) (minOf(d.width, d.height) / 540.dp).coerceIn(0.7f, 1.15f) else 1f
+    val screen = if (d.touch) d.height.value else 540f
+    Box(Modifier.fillMaxSize().padding(bottom = if (liftForControls) (if (d.touch) 132.dp else 180.dp) else (screen * s.subtitleBottomPct / 100).dp), contentAlignment = Alignment.BottomCenter) {
         Text(
             t,
             textAlign = TextAlign.Center,
             style = TextStyle(
                 color = Color.White,
                 fontFamily = com.finmax.ui.theme.BodyFont, // the app's face, like the Settings preview
-                fontSize = (26 * s.subtitleScale).sp,
+                fontSize = (26 * scale).sp,
                 fontWeight = FontWeight.Medium,
-                lineHeight = (33 * s.subtitleScale).sp,
-                shadow = if (s.subtitleBackground) null else s.subtitleShadow.shadow(s.subtitleScale),
+                lineHeight = (33 * scale).sp,
+                shadow = if (s.subtitleBackground) null else s.subtitleShadow.shadow(scale),
             ),
             modifier = Modifier.widthIn(max = 820.dp)
                 .then(if (s.subtitleBackground) Modifier.background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(4.dp)).padding(horizontal = 10.dp, vertical = 2.dp) else Modifier),
@@ -637,6 +664,26 @@ private class Trickplay(
             if (info.thumbnailCount <= 0 || info.tileWidth <= 0) return null
             val base = session.server.url.trimEnd('/')
             return Trickplay(info, { sheet -> "$base/Videos/${item.id}/Trickplay/${info.width}/$sheet.jpg?mediaSourceId=$source" }, session.authHeader)
+        }
+    }
+}
+
+/** One trickplay picture, for the touch timeline. */
+@Composable
+private fun Thumb(trick: Trickplay, ms: Long) {
+    val context = LocalContext.current
+    val index = trick.indexAt(ms).coerceAtLeast(0)
+    LaunchedEffect(index / (trick.info.tileWidth * trick.info.tileHeight)) { trick.load(context, index) }
+    val tile = trick.tile(index)
+    val shape = RoundedCornerShape(8.dp)
+    androidx.compose.foundation.Canvas(
+        Modifier.width(168.dp).aspectRatio(trick.info.width.toFloat() / trick.info.height).clip(shape).background(Fm.Surface).border(1.5.dp, Fm.Focus, shape),
+    ) {
+        tile?.let { (sheet, at) ->
+            drawImage(
+                sheet, srcOffset = at, srcSize = androidx.compose.ui.unit.IntSize(trick.info.width, trick.info.height),
+                dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt()),
+            )
         }
     }
 }
@@ -747,7 +794,7 @@ private fun RestScreen(pc: PlayerController) {
             com.finmax.ui.components.Overline("You're watching")
             Spacer(Modifier.height(14.dp))
             if (logo != null) {
-                AsyncImage(logo, item.name, contentScale = androidx.compose.ui.layout.ContentScale.Fit, alignment = Alignment.BottomStart, modifier = Modifier.height(120.dp).width(440.dp))
+                com.finmax.ui.components.TitleLogo(logo, item.name, 440.dp, 120.dp)
             } else {
                 com.finmax.ui.home.BigTitle((if (episode) item.seriesName else null) ?: item.name ?: "")
             }
@@ -897,7 +944,7 @@ private fun QueueRow(
 ) {
     val repo = com.finmax.FinmaxApp.instance.repo
     var focused by remember { mutableStateOf(false) }
-    androidx.tv.material3.Surface(
+    com.finmax.ui.components.Surface(
         onClick = onClick,
         modifier = modifier.onFocusChanged { focused = it.hasFocus },
         shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)),
@@ -907,7 +954,7 @@ private fun QueueRow(
             pressedContainerColor = Fm.Focus,
             pressedContentColor = Fm.OnFocus,
         ),
-        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        focusedScale = 1.02f,
     ) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Box(Modifier.width(150.dp).aspectRatio(16f / 9f).clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).background(Fm.Surface)) {
@@ -974,6 +1021,7 @@ private fun OptionsPanel(pc: PlayerController, onPanel: (Panel) -> Unit, onInfo:
                 if (pc.timing.isIdentity) "Subtitle timing & sync" else "Subtitle timing · ${PlayerController.describe(pc.timing)}",
                 { onPanel(Panel.SUBTITLES) }, modifier = Modifier.fillMaxWidth(),
             )
+            if (canReport(pc) && pc.currentSubtitle != null) com.finmax.ui.components.PopoverItem("Subtitles are bad…", { onPanel(Panel.BAD_SUBTITLES) }, modifier = Modifier.fillMaxWidth())
             com.finmax.ui.components.PopoverItem("Playback info", onInfo, modifier = Modifier.fillMaxWidth())
             if (canReport(pc)) com.finmax.ui.components.PopoverItem("Report a problem…", { onPanel(Panel.REPORT) }, modifier = Modifier.fillMaxWidth())
         }
@@ -1006,7 +1054,7 @@ private fun UpNext(
     LaunchedEffect(Unit) { delay(50); runCatching { req.requestFocus() } }
     val img = remember(next.id) { FinmaxApp.instance.repo.landscape(next, 480) }
     Row(
-        modifier.background(Fm.Surface.copy(alpha = 0.95f), RoundedCornerShape(14.dp)).padding(14.dp),
+        modifier.background(Fm.Bg.copy(alpha = 0.82f), RoundedCornerShape(14.dp)).padding(14.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1176,7 +1224,7 @@ private fun AssistantPanel(a: SyncAssistant, pc: PlayerController, onApplied: ()
         // Minimised while previewing so the picture stays visible.
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Row(
-                Modifier.padding(bottom = 40.dp).background(Fm.Surface.copy(alpha = 0.95f), RoundedCornerShape(50)).padding(horizontal = 18.dp, vertical = 10.dp),
+                Modifier.padding(bottom = 40.dp).background(Fm.Bg.copy(alpha = 0.82f), RoundedCornerShape(50)).padding(horizontal = 18.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1258,7 +1306,7 @@ private fun LineSyncPanel(pc: PlayerController, a: SyncAssistant, onDone: () -> 
     com.finmax.ui.library.SidePanel("Sync to a line", width = 390.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "Press OK on a line the moment you hear it spoken. One line fixes a constant delay; a second line at least a minute later also fixes drift.",
+                (if (com.finmax.ui.Device.touch) "Tap a line" else "Press OK on a line") + " the moment you hear it spoken. One line fixes a constant delay; a second line at least a minute later also fixes drift.",
                 style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
             )
             Text("Points set: ${a.points.size}/2 · ${PlayerController.describe(pc.timing)}", style = MaterialTheme.typography.labelMedium, color = Fm.Accent)

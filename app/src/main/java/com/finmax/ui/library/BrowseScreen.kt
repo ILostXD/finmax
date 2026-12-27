@@ -48,11 +48,13 @@ import com.finmax.ui.components.MessagePanel
 import com.finmax.ui.components.PillButton
 import com.finmax.ui.components.ScreenState
 import com.finmax.ui.components.SkeletonRow
-import com.finmax.ui.components.TopBar
+import com.finmax.ui.components.BackBar
+import com.finmax.ui.components.BarPage
 import com.finmax.ui.components.focusMemory
 import com.finmax.ui.components.friendlyError
 import com.finmax.ui.components.playKey
 import com.finmax.ui.components.popoverBlur
+import com.finmax.ui.components.scrolled
 import com.finmax.ui.entryState
 import com.finmax.ui.home.open
 import com.finmax.ui.theme.Fm
@@ -144,35 +146,34 @@ private fun Browse(tab: Route.Tab?, title: String, emptyText: String = "Nothing 
     val nav = LocalNav.current
     var pickingGenre by androidx.compose.runtime.remember { mutableStateOf(false) }
 
-    Box(Modifier.fillMaxSize()) {
-      Column(Modifier.fillMaxSize().popoverBlur(pickingGenre)) {
-        if (tab != null) TopBar(tab)
+    val touch = com.finmax.ui.Device.touch
+    val page: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { top ->
         LazyVerticalGrid(
             state = state.grid,
-            columns = GridCells.Adaptive(140.dp),
-            contentPadding = PaddingValues(start = Fm.SafeH, end = Fm.SafeH, bottom = 48.dp),
+            columns = GridCells.Adaptive(com.finmax.ui.components.posterMin(140.dp)),
+            contentPadding = PaddingValues(start = Fm.SafeH, end = Fm.SafeH, top = top, bottom = 48.dp + com.finmax.ui.Device.bottom),
             horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
             verticalArrangement = Arrangement.spacedBy(Fm.CardGap + 4.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.padding(top = if (tab == null) Fm.SafeV else 8.dp, bottom = 6.dp)) {
+                Column(Modifier.padding(top = if (tab == null && !touch) Fm.SafeV else 8.dp, bottom = 6.dp)) {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.Bottom) {
                         Text(state.genre?.takeIf { tab != null } ?: title, style = MaterialTheme.typography.displayMedium)
                         Spacer(Modifier.width(14.dp))
                         if (state.total >= 0) Text("${state.total} titles", color = Fm.TextFaint, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 6.dp))
                     }
-                    Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    com.finmax.ui.components.WrapRow(Modifier.padding(top = 14.dp), gap = if (com.finmax.ui.Device.narrow) 8.dp else 12.dp) {
                         PillButton("Sort: ${state.sort.label}", {
                             state.sort = SortChoice.entries[(state.sort.ordinal + 1) % SortChoice.entries.size]
                             state.reload()
-                        }, icon = Ic.Sort, modifier = Modifier.focusMemory("sort", initial = true))
+                        }, icon = Ic.Sort.takeUnless { com.finmax.ui.Device.narrow }, modifier = Modifier.focusMemory("sort", initial = true))
                         PillButton("Show: ${state.filter.label}", {
                             state.filter = FilterChoice.entries[(state.filter.ordinal + 1) % FilterChoice.entries.size]
                             state.reload()
-                        }, icon = Ic.Filter)
+                        }, icon = Ic.Filter.takeUnless { com.finmax.ui.Device.narrow })
                         if (state.genres.isNotEmpty()) {
-                            PillButton("Genre: ${state.genre ?: "All"}", { pickingGenre = true }, icon = Ic.Category)
+                            PillButton("Genre: ${state.genre ?: "All"}", { pickingGenre = true }, icon = Ic.Category.takeUnless { com.finmax.ui.Device.narrow })
                         }
                     }
                 }
@@ -192,19 +193,29 @@ private fun Browse(tab: Route.Tab?, title: String, emptyText: String = "Nothing 
                 state.total == 0 -> item(span = { GridItemSpan(maxLineSpan) }) { MessagePanel("Nothing here", emptyText) }
             }
         }
-      }
-        if (pickingGenre) {
-            BackHandler { pickingGenre = false }
-            SidePanel("Genre") {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    items(listOf<String?>(null) + state.genres) { g ->
-                        com.finmax.ui.components.PopoverItem(g ?: "All genres", {
-                            state.genre = g
-                            pickingGenre = false
-                            state.reload()
-                        }, primary = g == state.genre, modifier = Modifier.fillMaxWidth())
-                    }
-                }
+    }
+    Box(Modifier.fillMaxSize()) {
+        val behind = Modifier.popoverBlur(pickingGenre)
+        if (tab != null) BarPage(tab, { state.grid.scrolled() }, behind) { page(it) }
+        else Box(behind.fillMaxSize()) {
+            page(if (touch) com.finmax.ui.components.TouchBarHeight else 0.dp)
+            if (touch) BackBar { state.grid.scrolled() }
+        }
+        if (pickingGenre) GenrePicker(state.genres, state.genre, onClose = { pickingGenre = false }) { g ->
+            state.genre = g
+            state.reload()
+        }
+    }
+}
+
+/** The library's genres in a side panel (this page's and Search's Genre button). */
+@Composable
+fun GenrePicker(genres: List<String>, current: String?, onClose: () -> Unit, onPick: (String?) -> Unit) {
+    BackHandler { onClose() }
+    SidePanel("Genre") {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items(listOf<String?>(null) + genres) { g ->
+                com.finmax.ui.components.PopoverItem(g ?: "All genres", { onClose(); onPick(g) }, primary = g == current, modifier = Modifier.fillMaxWidth())
             }
         }
     }

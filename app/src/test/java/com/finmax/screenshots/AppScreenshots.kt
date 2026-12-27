@@ -1,6 +1,7 @@
 package com.finmax.screenshots
 
 import android.content.Context
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -9,6 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -30,6 +32,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -84,9 +87,11 @@ class AppScreenshots {
 
     /** Lets network (real threads), image decoding and animations finish. */
     private fun settle(ms: Long = 3_000) {
+        compose.waitForIdle() // lets a key or page change reach the next frame, or the picture shows the page before
         repeat((ms / 250).toInt()) {
             compose.mainClock.advanceTimeBy(250)
             Thread.sleep(80)
+            shadowOf(Looper.getMainLooper()).idle()
         }
         compose.waitForIdle()
     }
@@ -128,6 +133,20 @@ class AppScreenshots {
         compose.runOnUiThread { if (route is Route.Tab) nav.tab(route) else nav.push(route) }
     }
 
+    /** Before Android 12 the glass is blurred in software: the details page must not show blocks. */
+    @Test fun detailsWithoutLiveBlur() {
+        signIn()
+        app.settings.update { it.copy(detailVideo = com.finmax.data.DetailVideo.OFF, screensaverMin = 0) }
+        compose.mainClock.autoAdvance = false
+        com.finmax.ui.components.canBlurLive = false
+        try {
+            val nav = Navigator()
+            compose.setContent { App { MainNavigation(nav) } }
+            settle(); go(nav, Route.Detail(lib.lastLaugh.id)); shot("36-details-old-android")
+            key(Key.DirectionDown); shot("37-details-old-android-scrolled")
+        } finally { com.finmax.ui.components.canBlurLive = true }
+    }
+
     @Test fun pages() {
         signIn()
         // Background video needs ExoPlayer, which never settles here; the artwork is what shows first anyway.
@@ -156,12 +175,17 @@ class AppScreenshots {
         go(nav, Route.Library(lib.collectionsView.id, "Collections", lib.collectionsView.collectionType)); shot("25-collections")
         go(nav, Route.Search); shot("26-search")
         go(nav, Route.Settings); shot("27-settings")
+        com.finmax.ui.settings.SettingsLink.section = com.finmax.ui.settings.Section.BAZARR
+        go(nav, Route.Home); settle(500); go(nav, Route.Settings); shot("27b-settings-form")
         go(nav, Route.Profiles); shot("28-profiles")
 
         go(nav, Route.Detail(lib.lastLaugh.id)); shot("30-details-movie")
         key(Key.DirectionDown); shot("31-details-movie-cast")
         key(Key.DirectionDown); shot("32-details-movie-more")
+        lib.nextUpDelay = 500
         go(nav, Route.Detail(lib.nightShift.id)); shot("33-details-series")
+        lib.nextUpDelay = 0
+        compose.onNode(androidx.compose.ui.test.isFocused()).assert(androidx.compose.ui.test.hasContentDescription("Play", substring = true) or androidx.compose.ui.test.hasContentDescription("Resume", substring = true) or androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasContentDescription("S1:E", substring = true)))
         key(Key.DirectionDown, 2); shot("34-details-series-episodes")
         go(nav, Route.Detail(lib.saga.id)); shot("35-details-collection")
 

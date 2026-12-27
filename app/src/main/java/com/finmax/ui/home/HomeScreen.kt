@@ -1,5 +1,6 @@
 package com.finmax.ui.home
 
+import com.finmax.ui.components.arrive
 import com.finmax.ui.components.Ic
 
 import android.view.KeyEvent
@@ -98,7 +99,7 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Surface
+import com.finmax.ui.components.Surface
 import androidx.tv.material3.Text
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
@@ -436,7 +437,7 @@ fun HomeScreen() {
     val state = entryState { HomeState(repo) }
     val rowsKey = listOf(s.homeOrder, s.homeHidden, s.homeMerge, s.homeContinue, s.homeNextUp, s.homeLatest, s.homeFavorites, s.homeCollections, s.homeGenres, s.homePlaylists)
     androidx.compose.runtime.LaunchedEffect(rowsKey) { state.rowSettings(rowsKey) }
-    HomeContent(state, repo, s.heroRight)
+    if (com.finmax.ui.Device.touch) TouchHome(state, repo) else HomeContent(state, repo, s.heroRight)
 }
 
 @OptIn(ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -460,7 +461,10 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
     // Warm the image cache so carousel slides arrive with their artwork.
     LaunchedEffect(state.featured) {
         val loader = SingletonImageLoader.get(context)
-        state.featured.forEach { f -> repo.backdrop(f)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).build()) } }
+        state.featured.forEach { f ->
+            repo.backdrop(f)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).build()) }
+            repo.logo(f)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).size(1200, 280).build()) }
+        }
     }
     // The current dot fills over AUTO_ADVANCE_MS; when it is full the carousel moves on.
     val dwell = remember { Animatable(0f) }
@@ -539,7 +543,7 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
                     label = "hero",
                     modifier = Modifier.height(322.dp),
                 ) { item -> SlideInfo(item, repo, heroRight) }
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(12.dp))
                 HeroActions(
                     item = slide,
                     repo = repo,
@@ -548,7 +552,7 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
                     onStep = { state.step(it) },
                     onDown = { if (state.sections.isNotEmpty()) enterRows() },
                 )
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(10.dp))
                 HeroDots(state.index, state.featured.size, { dwell.value }, Modifier.padding(start = 6.dp))
             }
             state.error != null && state.sections.isEmpty() -> MessagePanel(
@@ -666,7 +670,7 @@ internal fun HeroDots(index: Int, count: Int, fill: () -> Float, modifier: Modif
     val current = index.mod(count)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(count) { i ->
-            val w by animateDpAsState(if (i == current) 28.dp else 6.dp, tween(400), label = "dot")
+            val w by animateDpAsState(if (i == current) 28.dp else 6.dp, com.finmax.ui.components.glideSpring(), label = "dot")
             Box(
                 Modifier.width(w).height(6.dp).clip(CircleShape).background(Fm.Mist.copy(alpha = 0.55f))
                     .drawBehind { if (i == current) drawRect(Fm.Accent, size = size.copy(width = size.width * fill())) },
@@ -694,7 +698,7 @@ private fun HeroActions(
     Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.onPreviewKeyEvent { e ->
+        modifier = Modifier.height(com.finmax.ui.components.PlayRowHeight).onPreviewKeyEvent { e ->
             if (e.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
             when (e.nativeKeyEvent.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (firstFocused) { onStep(-1); true } else false
@@ -705,10 +709,9 @@ private fun HeroActions(
         },
     ) {
         val resumable = (item.userData?.playbackPositionTicks ?: 0) > 0
-        PillButton(
+        com.finmax.ui.components.PlayButton(
             if (resumable) "Resume" else "Play now",
             { if (item.type == BaseItemKind.SERIES) nav.push(Route.Detail(item.id)) else nav.push(Route.Player(item.id)) },
-            icon = Ic.Play, primary = true,
             modifier = Modifier.focusRequester(playReq).onFocusChanged { firstFocused = it.isFocused }.focusMemory("hero/play", initial = true),
         )
         GhostButton("Details", { nav.push(Route.Detail(item.id)) }, modifier = Modifier.focusMemory("hero/details"))
@@ -919,7 +922,7 @@ private fun HomeCard(
         shape = ClickableSurfaceDefaults.shape(HomeCardShape),
         colors = ClickableSurfaceDefaults.colors(containerColor = Fm.Surface, focusedContainerColor = Fm.Surface, pressedContainerColor = Fm.Surface),
         border = ClickableSurfaceDefaults.border(focusedBorder = Border(BorderStroke(2.dp, Fm.Focus), shape = HomeCardShape)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
+        focusedScale = 1f,
     ) {
         if (poster != null) {
             AsyncImage(poster, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -1027,7 +1030,8 @@ private fun genreStyle(index: Int, long: Boolean): TextStyle {
 internal fun GenreTile(name: String, art: String?, index: Int, onClick: () -> Unit, onFocused: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
         onClick = onClick,
-        modifier = modifier.width(156.dp).height(86.dp).onFocusChanged { if (it.isFocused) onFocused() },
+        modifier = (if (com.finmax.ui.Device.touch) modifier.arrive(name) else modifier).width(156.dp).height(86.dp).onFocusChanged { if (it.isFocused) onFocused() },
+        card = true,
         shape = ClickableSurfaceDefaults.shape(HomeCardShape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Fm.SurfaceHigh, contentColor = Fm.Text,
@@ -1039,7 +1043,7 @@ internal fun GenreTile(name: String, art: String?, index: Int, onClick: () -> Un
             border = Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)), shape = HomeCardShape),
             focusedBorder = Border(BorderStroke(2.dp, Fm.Focus), shape = HomeCardShape),
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        focusedScale = 1.06f,
     ) {
         if (art != null) com.finmax.ui.components.BlurredImage(art, 3.dp, Modifier.fillMaxSize(), across = 156.dp)
         Box(
@@ -1066,7 +1070,7 @@ private fun SlideInfo(item: BaseItemDto, repo: MediaRepository, right: Boolean) 
         Overline(listOfNotNull("Featured", typeLabel(item)).joinToString("  ·  "))
         Spacer(Modifier.height(12.dp))
         if (logo != null) {
-            AsyncImage(logo, item.name, contentScale = ContentScale.Fit, alignment = if (right) Alignment.BottomEnd else Alignment.BottomStart, modifier = Modifier.height(140.dp).fillMaxWidth())
+            com.finmax.ui.components.TitleLogo(logo, item.name, 600.dp, 140.dp)
         } else {
             BigTitle(item.name ?: "", textAlign = align)
         }
@@ -1140,7 +1144,7 @@ fun RatingLine(item: BaseItemDto, modifier: Modifier = Modifier, ends: String? =
     }
 }
 
-private fun typeLabel(item: BaseItemDto) = when (item.type) {
+internal fun typeLabel(item: BaseItemDto) = when (item.type) {
     BaseItemKind.MOVIE -> "Movie"
     BaseItemKind.SERIES -> "Series"
     BaseItemKind.EPISODE -> "Episode"

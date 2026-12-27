@@ -1,6 +1,8 @@
 package com.finmax.ui.components
 
 import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import com.composables.icons.lucide.R
@@ -11,11 +13,14 @@ import com.composables.icons.lucide.R
  */
 object Ic {
     val Add: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_plus)
+    val Up: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.KeyboardArrowUp
+    val Down: ImageVector get() = androidx.compose.material.icons.Icons.Rounded.KeyboardArrowDown
     val Back: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_arrow_left)
     val Backspace: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_delete)
     val Category: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_shapes)
     val Check: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_check)
     val CheckCircle: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_circle_check)
+    val Edit: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_pencil)
     val Delete: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_trash_2)
     val Flag: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_flag)
     val Undo: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_undo_2)
@@ -59,9 +64,11 @@ object Ic {
     val Layers: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_layers)
     val TimerReset: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_timer_reset)
     val PanelRight: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_panel_right)
+    val PanelBottom: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_panel_bottom)
     val Merge: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_merge)
     val Video: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_video)
     val Volume: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_volume_2)
+    val VolumeOff: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_volume_off)
     val Clock: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_clock)
     val Hourglass: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_hourglass)
     val BadgeCheck: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_badge_check)
