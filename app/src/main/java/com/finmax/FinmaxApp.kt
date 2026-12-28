@@ -40,6 +40,10 @@ open class FinmaxApp : Application(), SingletonImageLoader.Factory {
     lateinit var bazarr: BazarrClient private set
     lateinit var seerr: com.finmax.data.SeerrClient private set
     lateinit var holyArrs: com.finmax.data.HolyArrs private set
+    lateinit var link: com.finmax.data.LiveLink private set
+    lateinit var arrivals: com.finmax.data.Arrivals private set
+    val viewing by lazy { com.finmax.data.ViewingLog(this) }
+    val tvPower by lazy { com.finmax.data.TvPower(this) }
 
     /** The service behind Discover and requests: Seerr unless the user chose HolyArrs. */
     val discover: com.finmax.data.DiscoverSource get() = if (settings.current.discoverHolyArrs) holyArrs.discover else seerr
@@ -49,10 +53,10 @@ open class FinmaxApp : Application(), SingletonImageLoader.Factory {
 
     private var repoCache: Pair<Any, MediaRepository>? = null
 
-    /** Repository for the active session; screens are only shown while a session exists. */
+    /** Repository for the active session; right after signing out still the last one, for the pages fading away. */
     val repo: MediaRepository
         get() {
-            val s = sessions.session.value ?: error("No active session")
+            val s = sessions.session.value ?: return repoCache?.second ?: error("No active session")
             repoCache?.let { (key, r) -> if (key === s) return r }
             return MediaRepository(s).also { repoCache = s to it }
         }
@@ -83,6 +87,8 @@ open class FinmaxApp : Application(), SingletonImageLoader.Factory {
         bazarr = BazarrClient(http, settings)
         seerr = com.finmax.data.SeerrClient(http, settings)
         holyArrs = com.finmax.data.HolyArrs(http, settings, secure, sessions) { repo }
+        link = com.finmax.data.LiveLink(this).also { it.start() }
+        arrivals = com.finmax.data.Arrivals(this).also { it.start() }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)

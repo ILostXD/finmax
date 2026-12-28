@@ -41,21 +41,24 @@ internal fun blurRequest(context: android.content.Context, url: String, blur: Dp
 private class SoftBlur(private val fraction: Float) : Transformation() {
     override val cacheKey = "softBlur($fraction)"
 
-    override suspend fun transform(input: Bitmap, size: Size): Bitmap {
-        val src = if (input.config == Bitmap.Config.HARDWARE) input.copy(Bitmap.Config.ARGB_8888, false) else input
-        val w = minOf(src.width, MaxWidth)
-        val h = (src.height * w.toFloat() / src.width).roundToInt().coerceAtLeast(1)
-        val small = Bitmap.createScaledBitmap(src, w, h, true)
-        val px = IntArray(w * h)
-        small.getPixels(px, 0, w, 0, 0, w, h)
-        // RenderEffect's radius r is a Gaussian with sigma ≈ 0.58 r; three box passes of radius sigma match it.
-        boxBlur(px, w, h, (fraction * w * 0.58f).roundToInt())
-        val out = small.copy(Bitmap.Config.ARGB_8888, true)
-        out.setPixels(px, 0, w, 0, 0, w, h)
-        return out
-    }
+    override suspend fun transform(input: Bitmap, size: Size): Bitmap = softened(input, fraction)
+}
 
-    private companion object { const val MaxWidth = 360 }
+private const val MaxWidth = 360
+
+/** [input] shrunk to at most [across] px wide and blurred with a radius of [fraction] of its width. */
+internal fun softened(input: Bitmap, fraction: Float, across: Int = MaxWidth): Bitmap {
+    val src = if (input.config == Bitmap.Config.HARDWARE) input.copy(Bitmap.Config.ARGB_8888, false) else input
+    val w = minOf(src.width, across)
+    val h = (src.height * w.toFloat() / src.width).roundToInt().coerceAtLeast(1)
+    val small = Bitmap.createScaledBitmap(src, w, h, true)
+    val px = IntArray(w * h)
+    small.getPixels(px, 0, w, 0, 0, w, h)
+    // RenderEffect's radius r is a Gaussian with sigma ≈ 0.58 r; three box passes of radius sigma match it.
+    boxBlur(px, w, h, (fraction * w * 0.58f).roundToInt())
+    val out = small.copy(Bitmap.Config.ARGB_8888, true)
+    out.setPixels(px, 0, w, 0, 0, w, h)
+    return out
 }
 
 /** Three box-blur passes each way over ARGB pixels (≈ Gaussian with sigma ≈ [r]), edges clamped. */

@@ -9,6 +9,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -121,9 +122,30 @@ fun BackBar(scrolled: () -> Int) {
 
 /** A row on the TV; on touch devices it wraps onto more lines when the window is too narrow. */
 @Composable
-fun WrapRow(modifier: Modifier = Modifier, gap: Dp = 10.dp, lineGap: Dp = 10.dp, align: Alignment.Vertical = Alignment.CenterVertically, content: @Composable () -> Unit) {
-    if (Device.touch) FlowRow(modifier, Arrangement.spacedBy(gap), Arrangement.spacedBy(lineGap), itemVerticalAlignment = align) { content() }
+fun WrapRow(modifier: Modifier = Modifier, gap: Dp = 10.dp, lineGap: Dp = 10.dp, align: Alignment.Vertical = Alignment.CenterVertically, center: Boolean = false, content: @Composable () -> Unit) {
+    if (Device.touch) FlowRow(modifier, if (center) Arrangement.spacedBy(gap, Alignment.CenterHorizontally) else Arrangement.spacedBy(gap), Arrangement.spacedBy(lineGap), itemVerticalAlignment = align) { content() }
     else Row(modifier, Arrangement.spacedBy(gap), align) { content() }
+}
+
+/** One outlined [tag] after the facts, with a line between; where it doesn't fit beside them it goes below, without the line. */
+@Composable
+fun WithTag(tag: String, modifier: Modifier = Modifier, facts: @Composable () -> Unit) = androidx.compose.ui.layout.Layout(
+    { Box { facts() }; Hairline(Modifier.height(12.dp), vertical = true, alpha = 0.4f); Badge(tag) }, modifier,
+) { parts, limits ->
+    val (words, line, badge) = parts.map { it.measure(limits.copy(minWidth = 0, minHeight = 0)) }
+    val gap = 10.dp.roundToPx()
+    val start = if (words.width == 0) 0 else words.width + 2 * gap + line.width
+    if (start + badge.width <= limits.maxWidth) {
+        val h = maxOf(words.height, badge.height)
+        layout(start + badge.width, h) {
+            words.place(0, (h - words.height) / 2)
+            if (start > 0) line.place(words.width + gap, (h - line.height) / 2)
+            badge.place(start, (h - badge.height) / 2)
+        }
+    } else {
+        val down = words.height + 8.dp.roundToPx()
+        layout(maxOf(words.width, badge.width), down + badge.height) { words.place(0, 0); badge.place(0, down) }
+    }
 }
 
 /** One title in a [TouchHero]. */
@@ -136,8 +158,13 @@ class HeroSlide(
     val facts: List<String>,
     val badge: String?,
     val overview: String,
+    /** Drawn instead of [art]. */
+    val picture: (@Composable (Modifier) -> Unit)? = null,
+    val onClick: (() -> Unit)? = null,
     val actions: @Composable () -> Unit,
 )
+
+private fun heroHeight() = if (Device.narrow) min(Device.height * 0.69f, Device.width * 1.5f) else min(Device.height * 0.86f, 520.dp)
 
 /** The TV's carousel for fingers: swipe between titles, or let the dot run out. Scrolls away with the page. */
 @Composable
@@ -152,15 +179,16 @@ private fun TouchHero(slides: List<HeroSlide>, stretch: Stretch) {
         pager.animateScrollToPage((pager.settledPage + 1) % slides.size, animationSpec = spring(dampingRatio = 0.9f, stiffness = 170f))
     }
     val narrow = Device.narrow
-    val height = if (narrow) min(Device.height * 0.69f, Device.width * 1.5f) else min(Device.height * 0.86f, 520.dp)
+    val height = heroHeight()
     Column {
         HorizontalPager(pager, key = { slides[it].key }, modifier = Modifier.fillMaxWidth().stretched(height, stretch)) { page ->
             val s = slides[page]
             // How far this page is from the middle, in pages; read only while drawing.
             val away = { (pager.currentPage - page) + pager.currentPageOffsetFraction }
-            Box(Modifier.fillMaxSize().clipToBounds()) {
+            Box(Modifier.fillMaxSize().clipToBounds().then(s.onClick?.let { Modifier.clickable(onClick = it) } ?: Modifier)) {
                 // The picture moves slower than the page, as if it stood further back.
-                AsyncImage(s.art, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().graphicsLayer { translationX = away() * size.width * 0.4f })
+                val behind = Modifier.fillMaxSize().graphicsLayer { translationX = away() * size.width * 0.4f }
+                if (s.picture != null) s.picture.invoke(behind) else AsyncImage(s.art, null, contentScale = ContentScale.Crop, modifier = behind)
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Fm.Bg.copy(alpha = 0.45f), 0.22f to Color.Transparent, 0.42f to Color.Transparent, 0.8f to Fm.Bg.copy(alpha = 0.85f), 1f to Fm.Bg)))
                 if (!narrow) Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Fm.Bg.copy(alpha = 0.7f), 0.65f to Color.Transparent)))
                 Column(
@@ -197,16 +225,17 @@ private fun TouchTitle(title: String, logo: String?, center: Boolean, max: Dp) {
 
 /** Home and Discover on a phone or tablet: the hero, then rows, scrolling as one page under the bar. */
 @Composable
-fun TouchBrowse(tab: Route.Tab, list: LazyListState, slides: List<HeroSlide>, rows: LazyListScope.() -> Unit) {
+fun TouchBrowse(tab: Route.Tab, list: LazyListState, slides: List<HeroSlide>, loading: Boolean, /** Instead of the usual top bar. */ bar: (@Composable () -> Unit)? = null, rows: LazyListScope.() -> Unit) {
     val stretch = rememberStretch()
+    val hero = slides.isNotEmpty() || loading
     Box(Modifier.fillMaxSize().background(Fm.Bg).nestedScroll(stretch)) {
-        LazyColumn(state = list, overscrollEffect = null, contentPadding = PaddingValues(top = if (slides.isEmpty()) TouchBarHeight else 0.dp, bottom = 28.dp + Device.bottom), modifier = Modifier.fillMaxSize().graphicsLayer { translationY = stretch.pull.coerceAtMost(0f) }) {
+        LazyColumn(state = list, overscrollEffect = null, contentPadding = PaddingValues(top = if (hero) 0.dp else TouchBarHeight, bottom = 28.dp + Device.bottom), modifier = Modifier.fillMaxSize().graphicsLayer { translationY = stretch.pull.coerceAtMost(0f) }) {
             // Always there, even while empty: rows that load first would otherwise keep their place and push the hero off the top.
-            item(key = "hero") { if (slides.isNotEmpty()) TouchHero(slides, stretch) else Spacer(Modifier.height(1.dp)) }
+            item(key = "hero") { if (slides.isNotEmpty()) TouchHero(slides, stretch) else if (loading) HeroBones(heroHeight()) else Spacer(Modifier.height(1.dp)) }
             rows()
         }
-        TopScrim { if (slides.isEmpty()) Far else list.scrolled() }
-        TopBar(tab)
+        TopScrim { if (!hero) Far else list.scrolled() }
+        if (bar != null) bar() else TopBar(tab)
     }
 }
 
@@ -261,7 +290,7 @@ fun TouchTitlePage(
         Box(Modifier.align(Alignment.TopEnd).padding(end = Fm.SafeH, top = Device.top + 8.dp)) {
             androidx.compose.animation.AnimatedVisibility(!dock.docked, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(tween(120))) { corner() }
         }
-        if (buttons != null) dock.Buttons(Modifier.arrive("buttons"), buttons)
+        if (buttons != null) dock.Buttons(content = buttons)
     }
 }
 

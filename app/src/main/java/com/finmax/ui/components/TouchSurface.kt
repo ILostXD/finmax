@@ -27,7 +27,10 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.relocation.BringIntoViewModifierNode
+import androidx.compose.ui.relocation.bringIntoView
 import androidx.tv.material3.ClickableSurfaceBorder
 import androidx.tv.material3.ClickableSurfaceColors
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -85,7 +88,22 @@ private fun Modifier.springs(source: MutableInteractionSource, focusedScale: Flo
         when { !focused -> 1f; pressed -> 1f + (focusedScale - 1f) * 0.1f; else -> focusedScale },
         if (focused) popSpring() else spring(dampingRatio = 1f, stiffness = 700f), label = "lift",
     )
-    return graphicsLayer { scaleX = lift.value; scaleY = lift.value }
+    return then(RestingBounds).graphicsLayer { scaleX = lift.value; scaleY = lift.value }
+}
+
+/**
+ * Pages scroll to where a focused control is. Asked from inside the lift, that place moves with the spring,
+ * and the whole page shook along on every step sideways; this answers with the control's place at rest.
+ */
+private object RestingBounds : ModifierNodeElement<RestingBoundsNode>() {
+    override fun create() = RestingBoundsNode()
+    override fun update(node: RestingBoundsNode) {}
+    override fun hashCode() = 1
+    override fun equals(other: Any?) = other === this
+}
+
+private class RestingBoundsNode : Modifier.Node(), BringIntoViewModifierNode {
+    override suspend fun bringIntoView(childCoordinates: LayoutCoordinates, boundsProvider: () -> Rect?) = bringIntoView()
 }
 
 @Composable

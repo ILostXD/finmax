@@ -1,5 +1,8 @@
 package com.finmax.ui.player
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
 import com.finmax.ui.components.Ic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -107,12 +110,14 @@ import com.finmax.ui.Route
 import com.finmax.ui.components.IconButton
 import com.finmax.ui.components.PillButton
 import com.finmax.ui.components.episodeLabel
+import com.finmax.data.SleepRules
+import com.finmax.playback.SleepTimer
 import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.delay
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.MediaSegmentType
 
-enum class Panel { NONE, TRACKS, OPTIONS, SUBTITLES, SPEED, ASSISTANT, LINES, SAVE_TIMING, QUEUE, REPORT, BAD_SUBTITLES, REPORT_SUBTITLES }
+enum class Panel { NONE, TRACKS, OPTIONS, SUBTITLES, SPEED, ASSISTANT, LINES, SAVE_TIMING, SLEEP, QUEUE, REPORT, BAD_SUBTITLES, REPORT_SUBTITLES }
 
 /** Paused and left alone this long, the controls give way to the title over a darkened picture. */
 private const val REST_MS = 10_000L
@@ -193,8 +198,15 @@ fun PlayerScreen(route: Route.Player) {
         pc.player.play()
     }
     if (com.finmax.ui.Device.touch && activity != null) TouchPlayerWindow(activity) { nav.top.route !is Route.Player }
+    val floating = FloatingPlayer.active
+    if (activity != null) FloatingPlayerWindow(activity, pc, on = settings.floatingPlayer && pc.isPlaying && nav.send == null)
+    LaunchedEffect(floating) { if (floating) { controls = false; panel = Panel.NONE; info = false } }
     DisposableEffect(Unit) {
-        onDispose { if (activity != null && nav.top.route !is Route.Player) DisplayModes.reset(activity) }
+        onDispose {
+            if (nav.top.route is Route.Player) return@onDispose
+            if (activity != null) DisplayModes.reset(activity)
+            SleepTimer.off()
+        }
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -202,7 +214,7 @@ fun PlayerScreen(route: Route.Player) {
         val obs = LifecycleEventObserver { _, e ->
             if (e == Lifecycle.Event.ON_STOP) {
                 pc.player.pause()
-                pc.reportProgress()
+                pc.leaving()
             }
         }
         lifecycle.addObserver(obs)
@@ -227,6 +239,28 @@ fun PlayerScreen(route: Route.Player) {
         controls = true
     }
 
+    // Sleep timer: the sound fades out, the film pauses (which saves its place) and the screen may switch off.
+    var asleep by remember(route) { mutableStateOf(false) }
+    var sleepLeft by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(SleepTimer.at, pc) {
+        sleepLeft = null
+        try {
+            while (true) {
+                val left = SleepTimer.leftMs ?: break
+                sleepLeft = left
+                if (left <= 0) {
+                    pc.player.pause()
+                    asleep = true
+                    SleepTimer.off()
+                    break
+                }
+                if (left <= SleepRules.FADE_MS) pc.player.volume = SleepRules.volume(left)
+                delay(if (left <= SleepRules.WARN_MS) 200 else 1_000)
+            }
+        } finally { runCatching { pc.player.volume = 1f } }
+    }
+    LaunchedEffect(pc.isPlaying) { if (pc.isPlaying) asleep = false }
+
     // The age rating, shown for a moment once the picture starts (Netflix's "RATED 13+").
     var rated by remember(route) { mutableStateOf(false) }
     LaunchedEffect(pc.loading, pc.item?.id) {
@@ -243,8 +277,10 @@ fun PlayerScreen(route: Route.Player) {
     LaunchedEffect(waiting) {
         if (waiting) { delay(300); spinner = true } else spinner = false
     }
-    // While waiting there is only the spinner.
-    LaunchedEffect(spinner) { if (spinner) controls = false }
+    // While waiting there is only the spinner. By finger the controls stay when a skip has to load, with the
+    // spinner in the play button's place: the next tap on +10 must not land on nothing.
+    val stays = touch && !pc.loading
+    LaunchedEffect(spinner) { if (spinner && !stays) controls = false }
 
     val segment = pc.segments.firstOrNull { position in (it.startTicks / 10_000) until (it.endTicks / 10_000) - 500 }
     val segAction = when (segment?.type) {
@@ -272,32 +308,59 @@ fun PlayerScreen(route: Route.Player) {
         (pc.ended || position >= (outroStart ?: (duration - 30_000)))
     val stillWatching = autoplayStreak >= 3
 
-    LaunchedEffect(pc.ended) {
+    fun close() = nav.pop()
+    fun playNext() {
+        val n = pc.nextEpisode ?: return
+        nav.replace(Route.Player(n.id, fromStart = true, playlistId = route.playlistId))
+    }
+    LaunchedEffect(pc.ended, floating) {
+        if (pc.ended && SleepTimer.atEnd) { asleep = true; SleepTimer.off(); return@LaunchedEffect }
+        // The small window has no room for the next episode's card, and no page to go back to: it waits on the last picture.
+        if (floating) {
+            if (pc.ended && next != null && settings.autoplayNext && !stillWatching && !asleep) { autoplayStreak++; playNext() }
+            return@LaunchedEffect
+        }
         if (pc.ended && (next == null || !settings.autoplayNext)) {
             if (next == null) nav.pop()
         }
     }
 
-    fun close() = nav.pop()
-    fun playNext() {
-        val n = pc.nextEpisode ?: return
-        nav.replace(Route.Player(n.id, fromStart = true, playlistId = route.playlistId))
+    // The phone plays on until the TV has started.
+    fun playOnTv() {
+        nav.send = com.finmax.ui.remote.SendTo(route.itemId, { pc.positionMs }, pc.source?.id, pc.audioIndex, pc.subtitleIndex ?: -1) {
+            if (nav.top.route is Route.Player) nav.replace(Route.Remote)
+        }
     }
     fun playQueued(id: java.util.UUID) {
         if (id == route.itemId) { panel = Panel.NONE; return }
         nav.replace(Route.Player(id, playlistId = route.playlistId))
     }
 
+    val fromPhone by androidx.compose.runtime.rememberUpdatedState { autoplayStreak = 0; playNext() }
+    DisposableEffect(pc) {
+        val now = com.finmax.data.LiveLink.NowPlaying(pc) { fromPhone() }
+        app.link.playing = now
+        onDispose { if (app.link.playing === now) app.link.playing = null }
+    }
+
+    val sleepSoon = sleepLeft?.let { SleepRules.warns(it) } == true && panel == Panel.NONE && scrub == null
     val focusedControls = controls && panel == Panel.NONE
     LaunchedEffect(focusedControls) {
-        if (focusedControls) { delay(30); runCatching { playReq.requestFocus() } }
+        // The button may take a few frames to exist; one early try left the remote dead on a busy TV.
+        if (focusedControls && !touch) repeat(20) {
+            delay(30)
+            if (runCatching { playReq.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+        }
     }
     LaunchedEffect(showSkip, controls) {
         if (showSkip && !controls) { delay(30); runCatching { skipReq.requestFocus() } }
     }
+    val awakeReq = remember { FocusRequester() }
+    val asksAwake = sleepSoon && !controls && !showSkip && !showUpNext && pc.error == null
+    LaunchedEffect(asksAwake) { if (asksAwake) { delay(30); runCatching { awakeReq.requestFocus() } } }
     // With nothing on screen, the player surface itself holds focus so remote keys still arrive.
     val rootReq = remember { FocusRequester() }
-    val idle = !controls && panel == Panel.NONE && !showSkip && !(showUpNext && panel == Panel.NONE) && pc.error == null
+    val idle = !controls && panel == Panel.NONE && !showSkip && !(showUpNext && panel == Panel.NONE) && !asksAwake && pc.error == null
     LaunchedEffect(idle) {
         if (idle) { delay(30); runCatching { rootReq.requestFocus() } }
     }
@@ -320,7 +383,7 @@ fun PlayerScreen(route: Route.Player) {
             scrub != null -> { scrub = null; if (scrubWasPlaying) pc.player.play() }
             resting -> { resting = false; controls = true }
             panel == Panel.LINES || panel == Panel.ASSISTANT -> { assistant.cancelPreview(); panel = Panel.SUBTITLES }
-            panel == Panel.SPEED || panel == Panel.SUBTITLES -> panel = Panel.OPTIONS
+            panel == Panel.SPEED || panel == Panel.SLEEP || panel == Panel.SUBTITLES -> panel = Panel.OPTIONS
             panel != Panel.NONE -> panel = Panel.NONE
             info -> info = false
             controls -> controls = false
@@ -328,21 +391,27 @@ fun PlayerScreen(route: Route.Player) {
         }
     }
 
+    val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             .onPreviewKeyEvent { e ->
+                // Back goes straight to the handler above: left to Compose, the first press only took the
+                // focus off the controls, which stayed up and no longer answered the remote.
+                if (e.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (e.nativeKeyEvent.action == KeyEvent.ACTION_UP) { back?.onBackPressed(); lastInput = System.currentTimeMillis() }
+                    return@onPreviewKeyEvent true
+                }
                 if (e.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                 lastInput = System.currentTimeMillis()
                 autoplayStreak = 0
                 val code = e.nativeKeyEvent.keyCode
-                // Any key lifts the paused title screen and then does its usual job (Back via the back handler).
-                if (resting && code != KeyEvent.KEYCODE_BACK) resting = false
+                // Any key lifts the paused title screen and then does its usual job (Back in the back handler).
+                resting = false
                 val left = code == KeyEvent.KEYCODE_DPAD_LEFT
                 val right = code == KeyEvent.KEYCODE_DPAD_RIGHT
                 scrub?.let { at ->
                     when {
                         left || right -> scrub = scrubStep(at, right, e.nativeKeyEvent.repeatCount, duration)
-                        code == KeyEvent.KEYCODE_BACK -> return@onPreviewKeyEvent false
                         code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
                             code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY -> commitScrub()
                     }
@@ -350,7 +419,7 @@ fun PlayerScreen(route: Route.Player) {
                 }
                 // Left/Right with nothing on screen, or on the play button, starts scrubbing.
                 if ((left || right) && duration > 0 && panel == Panel.NONE && pc.error == null && !spinner &&
-                    (playFocused && controls || !controls && !showUpNext && !showSkip)
+                    (playFocused && controls || !controls && !showUpNext && !showSkip && !asksAwake)
                 ) {
                     startScrub(right, e.nativeKeyEvent.repeatCount)
                     return@onPreviewKeyEvent true
@@ -369,7 +438,7 @@ fun PlayerScreen(route: Route.Player) {
                     }
                     KeyEvent.KEYCODE_CAPTIONS -> { panel = Panel.TRACKS; controls = true; true }
                     else -> {
-                        if (controls || panel != Panel.NONE || showUpNext || showSkip || pc.error != null) return@onPreviewKeyEvent false
+                        if (controls || panel != Panel.NONE || showUpNext || showSkip || asksAwake || pc.error != null) return@onPreviewKeyEvent false
                         when (code) {
                             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                                 if (pc.player.isPlaying) pc.player.pause() else pc.player.play()
@@ -421,6 +490,7 @@ fun PlayerScreen(route: Route.Player) {
                     })
                 }
             },
+            update = { it.keepScreenOn = !asleep && (!floating || pc.isPlaying) },
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -435,14 +505,16 @@ fun PlayerScreen(route: Route.Player) {
         )
 
         // Subtitles step aside for the scrub view and the spinner.
-        if (scrub == null && !spinner) SubtitleOverlay(pc, liftForControls = controls)
+        if (scrub == null && !spinner) SubtitleOverlay(pc, liftForControls = controls && !floating)
+
+        if (floating) return@Box
 
         // Paused a while: darkened picture with the title on the left, under the controls (Netflix).
         AnimatedVisibility(resting && scrub == null && !spinner, enter = fadeIn(tween(900)), exit = fadeOut(tween(250)), modifier = Modifier.fillMaxSize()) {
             RestScreen(pc)
         }
 
-        AnimatedVisibility(spinner, enter = fadeIn(tween(250)), exit = fadeOut(tween(250)), modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(spinner && !(stays && controls), enter = fadeIn(tween(250)), exit = fadeOut(tween(250)), modifier = Modifier.fillMaxSize()) {
             Spinner()
         }
 
@@ -460,11 +532,11 @@ fun PlayerScreen(route: Route.Player) {
             ScrubView(shown, duration, trick)
         }
 
-        AnimatedVisibility(controls && !spinner && scrub == null && panel != Panel.LINES, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(controls && (!spinner || stays) && scrub == null && panel != Panel.LINES, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
             if (touch) TouchControls(
-                pc, position, duration, onUse = { lastInput = System.currentTimeMillis(); autoplayStreak = 0; resting = false },
+                pc, position, duration, waiting = spinner, onUse = { lastInput = System.currentTimeMillis(); autoplayStreak = 0; resting = false },
                 thumb = { ms -> trick?.let { Thumb(it, ms) } },
-                chips = { TrackChips(pc, { panel = it }, ::playNext) }, onBack = ::close,
+                chips = { TrackChips(pc, { panel = it }, ::playNext, onTv = ::playOnTv.takeIf { settings.together }) }, onBack = ::close,
             ) else Controls(
                 pc, position, duration, playReq, onPlayFocus = { playFocused = it },
                 onPanel = { panel = it }, onBack = ::close, onNext = ::playNext,
@@ -483,10 +555,17 @@ fun PlayerScreen(route: Route.Player) {
             )
         }
 
+        if (sleepSoon && !controls && pc.error == null) Column(
+            Modifier.align(Alignment.BottomStart).padding(start = if (touch) Fm.SafeH + 16.dp else 64.dp, bottom = 64.dp), Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Pausing in ${SleepRules.left(sleepLeft ?: 0)}", style = MaterialTheme.typography.titleSmall, color = Fm.Text)
+            PillButton("Keep watching", { SleepTimer.off() }, primary = true, modifier = Modifier.focusRequester(awakeReq))
+        }
+
         if (showUpNext && next != null && panel == Panel.NONE) {
             UpNext(
                 next, pc,
-                countdown = if (settings.autoplayNext && !stillWatching) settings.autoplayCountdownSec else null,
+                countdown = if (settings.autoplayNext && !stillWatching && !SleepTimer.atEnd && !asleep) settings.autoplayCountdownSec else null,
                 ended = pc.ended,
                 stillWatching = stillWatching,
                 onPlay = { autoplayStreak = 0; playNext() },
@@ -507,6 +586,13 @@ fun PlayerScreen(route: Route.Player) {
             Panel.OPTIONS -> OptionsPanel(pc, onPanel = { panel = it }, onInfo = { info = !info; panel = Panel.NONE })
             Panel.SPEED -> TrackPanel("Playback speed", listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).map { (it * 100).toInt() to "${it}×" }, (pc.speed * 100).toInt()) {
                 pc.changeSpeed(it / 100f); panel = Panel.NONE
+            }
+            Panel.SLEEP -> TrackPanel(
+                "Sleep timer", listOf(0 to "Off") + SleepRules.minutes.map { it to "$it minutes" } + (-1 to if (pc.item?.type == BaseItemKind.EPISODE) "End of this episode" else "End of this film"),
+                if (SleepTimer.atEnd) -1 else SleepTimer.picked ?: 0,
+            ) {
+                when { it > 0 -> SleepTimer.after(it); it < 0 -> SleepTimer.untilEnd(); else -> SleepTimer.off() }
+                panel = Panel.NONE
             }
             Panel.SUBTITLES -> SubtitlePanel(pc, saver, onSave = { panel = Panel.SAVE_TIMING }, step = settings.subtitleDelayStepMs.toLong(), onAssistant = { panel = Panel.ASSISTANT; assistant.run() }, onLines = { panel = Panel.LINES; controls = false }, onClose = { panel = Panel.NONE })
             Panel.ASSISTANT -> AssistantPanel(assistant, pc, onApplied = { panel = if (saver.canSave) Panel.SAVE_TIMING else Panel.NONE })
@@ -560,6 +646,16 @@ fun fmt(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
+/** A running time next to a seek bar. It always takes the room of [of], the longest it can get, so the bar never moves. */
+@Composable
+internal fun TimeText(ms: Long, of: Long, align: Alignment, modifier: Modifier = Modifier) {
+    val style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum") // every digit equally wide
+    Box(modifier, align) {
+        Text(fmt(of), style = style, maxLines = 1, modifier = Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { })
+        Text(fmt(ms), style = style, maxLines = 1)
+    }
+}
+
 @Composable
 private fun SubtitleOverlay(pc: PlayerController, liftForControls: Boolean) {
     val s = FinmaxApp.instance.settings.state.value
@@ -575,9 +671,11 @@ private fun SubtitleOverlay(pc: PlayerController, liftForControls: Boolean) {
     val t = text ?: return
     val d = com.finmax.ui.Device
     // Sized for a 540 dp high TV; a phone held close needs less, a tablet a little more.
-    val scale = s.subtitleScale * if (d.touch) (minOf(d.width, d.height) / 540.dp).coerceIn(0.7f, 1.15f) else 1f
-    val screen = if (d.touch) d.height.value else 540f
-    Box(Modifier.fillMaxSize().padding(bottom = if (liftForControls) (if (d.touch) 132.dp else 180.dp) else (screen * s.subtitleBottomPct / 100).dp), contentAlignment = Alignment.BottomCenter) {
+    val window = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toDp() }
+    val scale = if (FloatingPlayer.active) (window / 540.dp).coerceAtLeast(0.42f)
+    else s.subtitleScale * if (d.touch) (minOf(d.width, d.height) / 540.dp).coerceIn(0.7f, 1.15f) else 1f
+    val screen = if (FloatingPlayer.active) window.value else if (d.touch) d.height.value else 540f
+    Box(Modifier.fillMaxSize().padding(bottom = if (liftForControls) (if (d.touch) 104.dp else 180.dp) else (screen * s.subtitleBottomPct / 100).dp), contentAlignment = Alignment.BottomCenter) {
         Text(
             t,
             textAlign = TextAlign.Center,
@@ -728,9 +826,9 @@ private fun ScrubView(target: Long, duration: Long, trick: Trickplay?) {
                 Spacer(Modifier.height(30.dp))
             }
             Row(Modifier.padding(horizontal = Fm.SafeH), verticalAlignment = Alignment.CenterVertically) {
-                Text(fmt(target), style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(76.dp), textAlign = TextAlign.End)
+                TimeText(target, duration, Alignment.CenterEnd)
                 SeekBar(target, duration, focused = false, Modifier.weight(1f).padding(horizontal = 16.dp))
-                Text(fmt(duration - target), style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(76.dp))
+                TimeText(duration - target, duration, Alignment.CenterStart)
             }
         }
     }
@@ -764,7 +862,7 @@ private fun RatedTag(rating: String, visible: Boolean, modifier: Modifier) {
 
 /** Waiting: the picture darkens and an amethyst arc turns on a faint ring. No words. */
 @Composable
-private fun Spinner() {
+internal fun Spinner() {
     val spin = androidx.compose.animation.core.rememberInfiniteTransition(label = "spin")
     val angle by spin.animateFloat(
         0f, 360f,
@@ -790,13 +888,20 @@ private fun RestScreen(pc: PlayerController) {
     val logo = remember(item.id) { FinmaxApp.instance.repo.logo(item) }
     val episode = item.type == org.jellyfin.sdk.model.api.BaseItemKind.EPISODE
     Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.82f), 0.75f to Color.Black.copy(alpha = 0.45f)))) {
-        Column(Modifier.align(Alignment.CenterStart).padding(start = Fm.SafeH).width(600.dp)) {
+        // By finger the play and skip buttons are in the middle: the title keeps to what is left of them.
+        val touch = com.finmax.ui.Device.touch
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            if (touch) Modifier.fillMaxSize().windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing).padding(horizontal = Fm.SafeH.coerceAtMost(24.dp)) else Modifier.fillMaxSize().padding(start = Fm.SafeH),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+        val room = if (touch) (maxWidth / 2 - 168.dp).coerceAtMost(440.dp) else 600.dp
+        if (room >= 140.dp) Column(Modifier.width(room)) {
             com.finmax.ui.components.Overline("You're watching")
             Spacer(Modifier.height(14.dp))
             if (logo != null) {
-                com.finmax.ui.components.TitleLogo(logo, item.name, 440.dp, 120.dp)
+                com.finmax.ui.components.TitleLogo(logo, item.name, 440.dp, if (touch) 96.dp else 120.dp)
             } else {
-                com.finmax.ui.home.BigTitle((if (episode) item.seriesName else null) ?: item.name ?: "")
+                com.finmax.ui.home.BigTitle((if (episode) item.seriesName else null) ?: item.name ?: "", maxLines = if (touch) 3 else 2, scale = if (touch) 0.6f else 1f)
             }
             if (episode) {
                 Text(
@@ -808,6 +913,7 @@ private fun RestScreen(pc: PlayerController) {
                 listOfNotNull(item.productionYear?.toString(), item.runTimeTicks?.let { com.finmax.ui.home.formatRuntime(it / 10_000) }),
                 badge = item.officialRating, modifier = Modifier.padding(top = 12.dp),
             )
+        }
         }
     }
 }
@@ -862,9 +968,9 @@ private fun Controls(
                     Modifier.focusRequester(playReq).onFocusChanged { onPlayFocus(it.isFocused) },
                     size = 52.dp,
                 )
-                Text(fmt(position), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 18.dp))
+                TimeText(position, duration, Alignment.CenterEnd, Modifier.padding(start = 18.dp))
                 SeekBar(position, duration, focused = false, Modifier.weight(1f).padding(horizontal = 16.dp), buffered = pc.player.bufferedPosition)
-                Text(fmt(duration - position), style = MaterialTheme.typography.labelLarge)
+                TimeText(duration - position, duration, Alignment.CenterStart)
             }
             Spacer(Modifier.height(20.dp))
             TrackChips(pc, onPanel, onNext, Modifier.fillMaxWidth())
@@ -906,7 +1012,7 @@ private fun langName(s: org.jellyfin.sdk.model.api.MediaStream): String {
 }
 
 @Composable
-private fun TrackChips(pc: PlayerController, onPanel: (Panel) -> Unit, onNext: () -> Unit, modifier: Modifier = Modifier) {
+private fun TrackChips(pc: PlayerController, onPanel: (Panel) -> Unit, onNext: () -> Unit, modifier: Modifier = Modifier, onTv: (() -> Unit)? = null) {
     val presets = remember(pc.source) { trackPresets(pc) }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
         if (pc.nextEpisode != null) PillButton(if (pc.queueIsPlaylist) "Next" else "Next episode", onNext, icon = Ic.SkipNext)
@@ -917,6 +1023,7 @@ private fun TrackChips(pc: PlayerController, onPanel: (Panel) -> Unit, onNext: (
         }
         PillButton("Other…", { onPanel(Panel.TRACKS) })
         IconButton(Ic.Settings, "Options", { onPanel(Panel.OPTIONS) })
+        if (onTv != null) IconButton(Ic.Remote, "Play on TV", onTv)
     }
 }
 
@@ -961,7 +1068,8 @@ private fun QueueRow(
                 repo.landscape(e, 300)?.let {
                     coil3.compose.AsyncImage(it, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 }
-                e.userData?.playedPercentage?.takeIf { it > 0 && e.userData?.played != true }?.let { p ->
+                val seen = com.finmax.data.LiveItems.of(e)
+                seen?.playedPercentage?.takeIf { it > 0 && !seen.played }?.let { p ->
                     Box(Modifier.align(Alignment.BottomStart).fillMaxWidth((p / 100).toFloat()).height(3.dp).background(Fm.Accent))
                 }
                 if (playing) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))) {
@@ -1022,6 +1130,10 @@ private fun OptionsPanel(pc: PlayerController, onPanel: (Panel) -> Unit, onInfo:
                 { onPanel(Panel.SUBTITLES) }, modifier = Modifier.fillMaxWidth(),
             )
             if (canReport(pc) && pc.currentSubtitle != null) com.finmax.ui.components.PopoverItem("Subtitles are bad…", { onPanel(Panel.BAD_SUBTITLES) }, modifier = Modifier.fillMaxWidth())
+            com.finmax.ui.components.PopoverItem(
+                when { SleepTimer.atEnd -> "Sleep timer · at the end"; SleepTimer.at != null -> "Sleep timer · ${SleepRules.left(SleepTimer.leftMs ?: 0)}"; else -> "Sleep timer" },
+                { onPanel(Panel.SLEEP) }, modifier = Modifier.fillMaxWidth(),
+            )
             com.finmax.ui.components.PopoverItem("Playback info", onInfo, modifier = Modifier.fillMaxWidth())
             if (canReport(pc)) com.finmax.ui.components.PopoverItem("Report a problem…", { onPanel(Panel.REPORT) }, modifier = Modifier.fillMaxWidth())
         }

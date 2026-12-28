@@ -179,6 +179,15 @@ class HolyArrsTest {
         assertEquals(listOf("A"), d.cast.map { it.name })
     }
 
+    @Test fun aTitlesPageBringsWhatAPersonsListLeavesOut() = runBlocking {
+        signInAs()
+        server.on("GET metadata/movie/3", """{"tmdb_id":"3","kind":"movie","name":"M","overview":"What it is about.","score":6.8}""")
+        server.on("GET metadata/movie/4", """{"tmdb_id":"4","kind":"movie","name":"N"}""")
+        fun bare(id: Int) = SeerrItem(id, "movie", "M", "", null, null, null, null, 1)
+        assertEquals("What it is about." to 6.8, discover.details(bare(3)).let { it.overview to it.rating })
+        assertEquals(null to null, discover.details(bare(4)).let { it.overview to it.rating })
+    }
+
     @Test fun anApprovedAskCannotBeTakenBack() = runBlocking {
         signInAs()
         server.on("GET metadata/movie/3", """{"tmdb_id":"3","kind":"movie","name":"M","ask":{"id":2,"state":"approved","mine":true}}""")
@@ -202,5 +211,15 @@ class HolyArrsTest {
         assertTrue(server.sent("GET titles/lookup").single().url.endsWith("term=a%20%26%20b"))
         server.on("GET shows/lookup", """{"error":"off"}""", 409)
         assertEquals(2, discover.search("x").items.size)
+    }
+
+    @Test fun aPersonsPageHasJobNumbersAndParts() = runBlocking {
+        signInAs()
+        server.on("GET people/77", """{"person":{"id":77,"name":"Teo","department":"Acting","birthday":"1986-07-10","biography":"Words."},
+            "stats":{"films":42,"shows":12,"first_year":1996},"movies":[{"ids":{"tmdb":5},"title":"Low Tide","characters":["Elias"]}]}""")
+        val who = discover.person(77)
+        assertEquals("Acting", who.department)
+        assertEquals("42 movies  ·  12 shows  ·  since 1996", who.career!!.line)
+        assertEquals("Elias", discover.credits(77).single().role)
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -20,11 +21,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,12 +69,14 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import com.finmax.ui.components.dimmed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
@@ -113,7 +116,6 @@ import com.finmax.ui.Route
 import com.finmax.ui.components.AmbientVideo
 import com.finmax.ui.components.BrandBackdrop
 import com.finmax.ui.components.GhostButton
-import com.finmax.ui.components.GlassBackdrop
 import com.finmax.ui.components.Hairline
 import com.finmax.ui.components.IconButton
 import com.finmax.ui.components.MessagePanel
@@ -124,12 +126,15 @@ import com.finmax.ui.components.PillButton
 import com.finmax.ui.components.ProgressStripe
 import com.finmax.ui.components.ScreenState
 import com.finmax.ui.components.TopBar
+import com.finmax.ui.components.cardMenu
 import com.finmax.ui.components.episodeLabel
 import com.finmax.ui.components.focusMemory
 import com.finmax.ui.components.friendlyError
 import com.finmax.ui.components.playKey
 import com.finmax.ui.components.progress
 import com.finmax.ui.components.rememberEdgeScroll
+import com.finmax.data.LiveItems
+import com.finmax.data.live
 import com.finmax.ui.entryState
 import com.finmax.ui.theme.DisplayFont
 import com.finmax.ui.theme.Fm
@@ -137,7 +142,6 @@ import com.finmax.ui.theme.WideFont
 import kotlin.math.roundToInt
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -153,6 +157,8 @@ data class HomeSection(
     val title: String,
     val items: List<BaseItemDto>,
     val kind: RowKind = RowKind.LANDSCAPE,
+    /** The page with everything, when the row is longer than a glance. */
+    val seeAll: Route? = null,
 )
 
 class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : ScreenState() {
@@ -172,7 +178,7 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
     var inRows by mutableStateOf(false)
     var focused by mutableStateOf<BaseItemDto?>(null)
     var focusedRow by mutableIntStateOf(0)
-    val rows = LazyListState()
+    val rows = com.finmax.ui.components.rowsListState()
     private val rowStates = HashMap<String, LazyListState>()
     // Rows prefetch a screenful of cards ahead of scrolling into view, not the default two, so the
     // frame a row arrives in doesn't have to build most of it.
@@ -201,9 +207,99 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
         index += by
     }
 
+    private class LiveRow(val order: Int, val key: String, val title: String, val kind: RowKind, val load: suspend () -> List<BaseItemDto>)
+
+    /** The libraries, as last loaded. */
+    private var known = emptyList<BaseItemDto>()
+
+    /** Each group's place comes from the user's order (Settings → Home rows); rows within a group follow it. */
+    private fun places(s: com.finmax.data.AppSettings): (String, Int) -> Int {
+        val place = com.finmax.data.HomeRows.normalized(s.homeOrder).withIndex().associate { (i, k) -> k to i * 10 }
+        return { group, sub -> place.getValue(group) + sub }
+    }
+
+    /** The rows whose titles come and go with what is watched, marked or added. */
+    private fun liveRows(s: com.finmax.data.AppSettings, views: List<BaseItemDto>, at: (String, Int) -> Int) = buildList {
+        fun row(order: Int, key: String, title: String, kind: RowKind, load: suspend () -> List<BaseItemDto>) = add(LiveRow(order, key, title, kind, load))
+        if (s.homeMerge && (s.homeContinue || s.homeNextUp)) row(at("resume", 0), "resume", "Continue Watching", RowKind.LANDSCAPE) {
+            repo.continueWatching(begun = s.homeContinue, next = s.homeNextUp)
+        } else {
+            if (s.homeContinue) row(at("resume", 0), "resume", "Continue Watching", RowKind.LANDSCAPE) { repo.resume() }
+            if (s.homeNextUp) row(at("nextup", 0), "nextup", "Next Up", RowKind.LANDSCAPE) { repo.nextUp() }
+        }
+        if (s.homeLatest) views.filter { it.collectionType != CollectionType.BOXSETS }.forEachIndexed { i, v ->
+            row(at("latest", i), "latest/${v.id}", "New in ${v.name}", RowKind.POSTER) { repo.latest(v.id) }
+        }
+        if (s.homeFavorites) row(at("fav", 0), "fav", "My List", RowKind.POSTER) {
+            repo.items(types = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES), filter = com.finmax.data.FilterChoice.FAVORITES, sort = com.finmax.data.SortChoice.ADDED, limit = 30).items
+        }
+        if (s.rowOn("watched")) row(at("watched", 0), "watched", "Watched Recently", RowKind.POSTER) { repo.recentlyWatched() }
+    }
+
+    private fun put(order: Int, key: String, title: String, items: List<BaseItemDto>, kind: RowKind) {
+        val was = sections.indexOfFirst { it.key == key }
+        val next = HomeSection(order, key, title, items, kind, seeAll(key, title, items, kind))
+        if (was >= 0 && items.isNotEmpty()) { if (sections[was] != next) sections[was] = next; return }
+        if (was >= 0) sections.removeAt(was)
+        if (items.isEmpty()) return
+        val at = sections.indexOfFirst { it.order > order }.let { if (it < 0) sections.size else it }
+        sections.add(at, next)
+    }
+
+    private fun seeAll(key: String, title: String, items: List<BaseItemDto>, kind: RowKind): Route? {
+        if (!com.finmax.ui.components.moreThanFits(items.size, kind == RowKind.LANDSCAPE)) return null
+        return when {
+            key == "genres" -> Route.Genres(items, genreArt)
+            key == "libraries" -> null
+            key == "fav" -> Route.MyList
+            key == "watched" -> Route.History
+            key == "collections" -> Route.Library(null, title, CollectionType.BOXSETS)
+            key.startsWith("genre/") -> Route.Genre(key.removePrefix("genre/"), known.firstOrNull { it.collectionType == CollectionType.MOVIES }?.id)
+            key.startsWith("latest/") -> known.firstOrNull { "latest/${it.id}" == key }?.let { Route.Library(it.id, title, it.collectionType, com.finmax.data.SortChoice.ADDED) }
+            // In a merged row only some may be on: the page then shows what the row showed.
+            else -> Route.Titles(title, key, kind == RowKind.LANDSCAPE, items)
+        }
+    }
+
+    private var syncing: kotlinx.coroutines.Job? = null
+
+    /** Something was watched, marked or added: loads just the rows that depend on it, in place. */
+    fun sync(entry: com.finmax.ui.Entry) {
+        if (known.isEmpty()) return // the first load is still on its way
+        syncing?.cancel()
+        syncing = scope.launch {
+            val s = FinmaxApp.instance.settings.current
+            val rows = liveRows(s, known, places(s)).map { r -> r to async { runCatching { r.load() }.getOrNull() } }.map { (r, a) -> r to a.await() }
+            fun keys() = sections.flatMap { sec -> sec.items.map { "${sec.key}/${it.id}" } }
+            val before = keys()
+            val row = sections.getOrNull(focusedRow)?.key
+            // A row that couldn't be loaded stays as it was. All in one go, so focus moves at most once.
+            rows.forEach { (r, items) ->
+                if (items == null) return@forEach
+                val first = sections.find { it.key == r.key }?.items?.firstOrNull()?.id
+                put(r.order, r.key, r.title, items, r.kind)
+                // A list keeps its place by the card it shows first, so a film just started would arrive out of view.
+                if (r.kind == RowKind.LANDSCAPE && items.firstOrNull()?.id != first && entry.focusKey?.startsWith("${r.key}/") != true)
+                    rowState(r.key).requestScrollToItem(0)
+            }
+            focusedRow = sections.indexOfFirst { it.key == row }.takeIf { it >= 0 } ?: focusedRow.coerceIn(0, sections.lastIndex.coerceAtLeast(0))
+            if (inRows) entry.follow(before, keys())
+            // The carousel suggests something new: what has just been watched leaves it.
+            val now = slide
+            val left = featured.filter { LiveItems.of(it)?.played != true }
+            if (left.isNotEmpty() && left.size < featured.size) {
+                val at = left.indexOfFirst { it.id == now?.id }.takeIf { it >= 0 } ?: index.mod(left.size)
+                featured = left
+                index = at
+            }
+        }
+    }
+
     fun refresh() {
         error = null
         loading = sections.isEmpty()
+        // The featured titles are what Home opens on: ask for them first, not behind every row.
+        val hero = scope.async { runCatching { repo.featured(8) }.getOrDefault(emptyList()).also { if (it.isNotEmpty()) { featured = it; loading = false } } }
         scope.launch {
             val s = FinmaxApp.instance.settings.current
             val views = runCatching { repo.views() }.getOrElse {
@@ -211,22 +307,15 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
                 loading = false
                 return@launch
             }
-            fun put(order: Int, key: String, title: String, items: List<BaseItemDto>, kind: RowKind) {
-                sections.removeAll { it.key == key }
-                if (items.isEmpty()) return
-                val at = sections.indexOfFirst { it.order > order }.let { if (it < 0) sections.size else it }
-                sections.add(at, HomeSection(order, key, title, items, kind))
-            }
+            known = views
             fun add(order: Int, key: String, title: String, kind: RowKind, block: suspend () -> List<BaseItemDto>) = async {
                 put(order, key, title, runCatching { block() }.getOrDefault(emptyList()), kind)
             }
-            // Each group's place comes from the user's order (Settings → Home rows); rows within a group follow it.
-            val place = com.finmax.data.HomeRows.normalized(s.homeOrder).withIndex().associate { (i, k) -> k to i * 10 }
-            fun at(group: String, sub: Int = 0) = place.getValue(group) + sub
+            val at = places(s)
             val jobs = buildList {
                 if (s.rowOn("genres")) add(async {
                     val genres = runCatching { repo.genres(null) }.getOrDefault(emptyList())
-                    put(at("genres"), "genres", "Genres", genres, RowKind.GENRES)
+                    put(at("genres", 0), "genres", "Genres", if (genres.isEmpty()) genres else listOf(com.finmax.ui.library.PickTileItem) + genres, RowKind.GENRES)
                     // One top-rated title's art per genre, avoiding repeats where a title spans genres.
                     val used = HashSet<java.util.UUID>()
                     genres.take(40).forEach { g ->
@@ -241,34 +330,16 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
                         }
                     }
                 })
-                if (s.rowOn("nextwatch")) add(add(at("nextwatch"), "nextwatch", "Your Next Watch", RowKind.POSTER) {
+                if (s.rowOn("nextwatch")) add(add(at("nextwatch", 0), "nextwatch", "Your Next Watch", RowKind.POSTER) {
                     val recs = runCatching { repo.recommendations() }.getOrDefault(emptyList())
                         .flatMap { it.items.orEmpty() }.distinctBy { it.id }.take(24)
                     recs.ifEmpty {
                         repo.items(types = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES), sort = com.finmax.data.SortChoice.RANDOM, limit = 24).items
                     }
                 })
-                if (s.homeMerge && (s.homeContinue || s.homeNextUp)) add(add(at("resume"), "resume", "Continue Watching", RowKind.LANDSCAPE) {
-                    // Half-watched first, then the next episode of shows not already in progress.
-                    coroutineScope {
-                        val resume = async { if (s.homeContinue) repo.resume() else emptyList() }
-                        val next = async { if (s.homeNextUp) repo.nextUp() else emptyList() }
-                        val r = resume.await()
-                        val busy = r.mapNotNull { it.seriesId }.toSet()
-                        (r + next.await().filter { it.seriesId !in busy }).distinctBy { it.id }
-                    }
-                }) else {
-                    if (s.homeContinue) add(add(at("resume"), "resume", "Continue Watching", RowKind.LANDSCAPE) { repo.resume() })
-                    if (s.homeNextUp) add(add(at("nextup"), "nextup", "Next Up", RowKind.LANDSCAPE) { repo.nextUp() })
-                }
-                if (s.homeLatest) views.filter { it.collectionType != CollectionType.BOXSETS }.forEachIndexed { i, v ->
-                    add(add(at("latest", i), "latest/${v.id}", "New in ${v.name}", RowKind.POSTER) { repo.latest(v.id) })
-                }
-                if (s.homeFavorites) add(add(at("fav"), "fav", "My List", RowKind.POSTER) {
-                    repo.items(types = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES), filter = com.finmax.data.FilterChoice.FAVORITES, sort = com.finmax.data.SortChoice.ADDED, limit = 30).items
-                })
-                if (s.homePlaylists) add(add(at("playlists"), "playlists", "Playlists", RowKind.LANDSCAPE) { repo.playlists() })
-                if (s.homeCollections) add(add(at("collections"), "collections", "Collections", RowKind.POSTER) {
+                liveRows(s, views, at).forEach { r -> add(add(r.order, r.key, r.title, r.kind, r.load)) }
+                if (s.homePlaylists) add(add(at("playlists", 0), "playlists", "Playlists", RowKind.LANDSCAPE) { repo.playlists() })
+                if (s.homeCollections) add(add(at("collections", 0), "collections", "Collections", RowKind.POSTER) {
                     repo.items(types = listOf(BaseItemKind.BOX_SET), sort = com.finmax.data.SortChoice.NAME, limit = 30).items
                 })
                 if (s.homeGenres) {
@@ -282,10 +353,9 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
                         }
                     })
                 }
-                if (s.rowOn("watched")) add(add(at("watched"), "watched", "Watched Recently", RowKind.POSTER) { repo.recentlyWatched() })
-                if (s.rowOn("libraries")) add(add(at("libraries"), "libraries", "Your Libraries", RowKind.LANDSCAPE) { views })
+                if (s.rowOn("libraries")) add(add(at("libraries", 0), "libraries", "Your Libraries", RowKind.LANDSCAPE) { views })
             }
-            featured = runCatching { repo.featured(8) }.getOrDefault(emptyList())
+            hero.await()
             loading = false
             jobs.forEach { it.await() }
             if (sections.isEmpty() && featured.isEmpty()) error = "Your libraries look empty. Add media in Jellyfin, then come back."
@@ -300,14 +370,12 @@ fun Navigator.open(item: BaseItemDto) = when (item.type) {
 
 private const val AUTO_ADVANCE_MS = 10_000L
 private val RowsTop = 64.dp
-private val HomeCardShape = RoundedCornerShape(8.dp)
+internal val HomeCardShape = RoundedCornerShape(8.dp)
 
-/** One timing for the Home motions that must land together: the row glide and the card resize. */
-private const val MOVE_MS = 240
 /** How long a card must hold focus before its video starts. */
 private const val VIDEO_DWELL_MS = 1_500L
 // Creating the preview's player blocks the main thread for 100-450 ms on the Chromecast: arm it only
-// after the row glide (460 ms) and card resize have finished, or the glide stalls and then jumps.
+// after the row glide and card resize (about 300 ms) have finished, or the glide stalls and then jumps.
 private const val VIDEO_ARM_MS = 700L
 
 /**
@@ -346,48 +414,18 @@ private val LocalPreview = androidx.compose.runtime.staticCompositionLocalOf<Pre
 
 /** The card that last handed off to the player: Back lands on it again, and it must not replay until focus moves on. */
 private var handedOff: java.util.UUID? = null
-private fun <T> move() = tween<T>(MOVE_MS, easing = FastOutSlowInEasing)
-
-/** Rows travel slower than cards: a whole screen of content moves, and slower reads smoother here. */
-internal fun <T> rowMove(held: Boolean) = tween<T>(if (held) 300 else 460, easing = FastOutSlowInEasing)
+private fun <T> move() = spring<T>(dampingRatio = 1f, stiffness = 700f)
 
 /**
- * Glides row [index] to the top of the list. Every frame aims at where the row is now, so the info
- * line swapping rows can't make it overshoot. A row above that is off screen is first nudged into
- * view by a pixel so going up glides like going down. A held D-pad ([held]) glides faster; the key
- * handler waits for each glide to end, so holding steps steadily instead of jumping.
- */
-internal suspend fun LazyListState.glideTo(index: Int, held: Boolean) {
-    fun offsetOf() = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset?.toFloat()
-    if (offsetOf() == null && index == firstVisibleItemIndex - 1) {
-        // A 1 px scroll can be applied without a new layout pass, so the row above only joins the
-        // visible items on the next frame. Checking before that made every other Up jump instead of glide.
-        scroll { scrollBy(-1f) }
-        androidx.compose.runtime.withFrameNanos { }
-    }
-    if (offsetOf() == null) {
-        animateScrollToItem(index)
-        return
-    }
-    var done = 0f
-    scroll {
-        animate(0f, 1f, animationSpec = rowMove(held)) { p, _ ->
-            val d = offsetOf() ?: 0f
-            scrollBy(if (p >= 1f) d else d * (p - done) / (1f - done))
-            done = p
-        }
-    }
-}
-
-/**
- * One card row's motion. A single progress value opens the new card, closes the old one and slides
+ * One card row's motion. The row always has one card open, focused or not, so going up and down moves
+ * the page and nothing in it. A single progress value opens the new card, closes the old one and slides
  * the row so the new card lands at the start. The slide is planned up front and re-anchored on the
  * new card every frame, so the cards changing size never feed back into the scroll (that feedback
  * is what made it overshoot and spring back).
  */
 @androidx.compose.runtime.Stable
-private class RowMotion {
-    private var target by mutableIntStateOf(-1)
+private class RowMotion(open: Int) {
+    private var target by mutableIntStateOf(open)
     private val progress = Animatable(1f)
     private var start = emptyMap<Int, Float>()
 
@@ -402,25 +440,33 @@ private class RowMotion {
         target = to
     }
 
-    /** Focus left the row: the open card folds back to rest where it is. */
-    suspend fun close() {
-        if (target < 0) return
-        retarget(-1)
-        progress.snapTo(0f)
-        progress.animateTo(1f, move())
+    /** The row's titles changed while the focus was elsewhere: this one is open now. */
+    suspend fun open(i: Int) {
+        if (i == target) return
+        start = emptyMap()
+        target = i
+        progress.snapTo(1f)
     }
 
-    suspend fun moveTo(to: Int, list: LazyListState, held: Boolean) {
-        val d0 = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == to }?.offset
+    /** How far the row still had to slide when [progress] was at 0. */
+    private var way = 0f
+
+    suspend fun moveTo(to: Int, list: LazyListState) {
+        val seen = list.layoutInfo.visibleItemsInfo
+        val from = seen.firstOrNull { it.index == to }?.offset?.toFloat()
+            // Not laid out yet (a held key ran ahead of the row): it comes in from the edge it lies behind.
+            ?: if (to > list.firstVisibleItemIndex) list.layoutInfo.viewportEndOffset.toFloat() else -(seen.firstOrNull()?.size ?: 0).toFloat()
+        // The row keeps the speed it has: a second press carries on instead of starting from standstill.
+        val carried = if (progress.isRunning && from != 0f) (way * progress.velocity / from).coerceIn(0f, 16f) else 0f
         retarget(to)
-        if (held || d0 == null) {
-            progress.snapTo(1f)
-            list.requestScrollToItem(to)
-            return
-        }
+        way = from
         progress.snapTo(0f)
-        list.requestScrollToItem(to, -d0)
-        progress.animateTo(1f, move()) { list.requestScrollToItem(to, -(d0 * (1f - value)).roundToInt()) }
+        list.requestScrollToItem(to, -from.roundToInt())
+        progress.animateTo(1f, slide, carried) { list.requestScrollToItem(to, -(from * (1f - value)).roundToInt()) }
+    }
+
+    private companion object {
+        val slide = spring(dampingRatio = 1f, stiffness = 700f, visibilityThreshold = 0.0015f)
     }
 }
 
@@ -437,6 +483,8 @@ fun HomeScreen() {
     val state = entryState { HomeState(repo) }
     val rowsKey = listOf(s.homeOrder, s.homeHidden, s.homeMerge, s.homeContinue, s.homeNextUp, s.homeLatest, s.homeFavorites, s.homeCollections, s.homeGenres, s.homePlaylists)
     androidx.compose.runtime.LaunchedEffect(rowsKey) { state.rowSettings(rowsKey) }
+    val entry = com.finmax.ui.LocalEntry.current
+    com.finmax.data.SyncOnChange(state) { state.sync(entry) }
     if (com.finmax.ui.Device.touch) TouchHome(state, repo) else HomeContent(state, repo, s.heroRight)
 }
 
@@ -452,20 +500,24 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
     val rowsReq = remember { FocusRequester() }
     val topBarReq = remember { FocusRequester() }
     var topBarFocused by remember { mutableStateOf(false) }
-    var held by remember { mutableStateOf(false) }
-    var glide by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val glide = remember { com.finmax.ui.components.RowGlide(state.rows) }
+    val stepped = remember { longArrayOf(0L) }
 
     val slide = state.slide
-    val browsing = state.inRows || slide == null
+    // While the featured titles are still on their way their place is kept, so nothing jumps when they arrive.
+    val browsing = state.inRows || (slide == null && !state.loading)
 
-    // Warm the image cache so carousel slides arrive with their artwork.
+    // Warm the image cache so carousel slides arrive with their logos.
     LaunchedEffect(state.featured) {
         val loader = SingletonImageLoader.get(context)
         state.featured.forEach { f ->
-            repo.backdrop(f)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).build()) }
             repo.logo(f)?.let { loader.enqueue(ImageRequest.Builder(context).data(it).size(1200, 280).build()) }
         }
     }
+    val art = com.finmax.ui.components.rememberHeroPicture(
+        slide?.let { repo.backdrop(it) },
+        remember(state.featured, state.index) { if (state.featured.size < 2) emptyList() else listOf(state.index + 1, state.index + 2, state.index - 1).mapNotNull { repo.backdrop(state.featured[it.mod(state.featured.size)]) } },
+    )
     // The current dot fills over AUTO_ADVANCE_MS; when it is full the carousel moves on.
     val dwell = remember { Animatable(0f) }
     val paused = state.inRows || topBarFocused || state.featured.size < 2
@@ -475,13 +527,21 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
         dwell.animateTo(1f, tween(AUTO_ADVANCE_MS.toInt(), easing = androidx.compose.animation.core.LinearEasing))
         state.step(1)
     }
-    fun focusSoon(req: FocusRequester) = scope.launch {
-        repeat(15) {
-            delay(30)
-            if (runCatching { req.requestFocus() }.getOrDefault(false)) return@launch
+    val rowsHold = remember { booleanArrayOf(false) }
+    val aiming = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    /** Only the last one counts, and not once the rows have the focus: a late one would pull it back from where quick presses went. */
+    fun focusSoon(req: FocusRequester) {
+        aiming[0]?.cancel()
+        aiming[0] = scope.launch {
+            repeat(15) {
+                androidx.compose.runtime.withFrameNanos { }
+                if (req === rowsReq && rowsHold[0] || runCatching { req.requestFocus() }.getOrDefault(false)) return@launch
+                delay(20)
+            }
         }
     }
     fun enterRows() {
+        if (rowsHold[0]) return
         state.inRows = true
         state.focusedRow = 0
         scope.launch { state.rows.scrollToItem(0) }
@@ -498,7 +558,7 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
     BackHandler(enabled = state.inRows && slide != null) { backToHero() }
     BackHandler(enabled = !state.inRows && !topBarFocused) { runCatching { topBarReq.requestFocus() } }
 
-    val rowsInState = animateFloatAsState(if (browsing) 1f else 0f, tween(380, easing = FastOutSlowInEasing), label = "rows")
+    val rowsInState = animateFloatAsState(if (browsing) 1f else 0f, spring(1f, 300f, 0.002f), label = "rows")
     val rowsIn by rowsInState
     // Only flips at the end of the transition, so the screen doesn't recompose every frame of it.
     val covered by remember { androidx.compose.runtime.derivedStateOf { rowsInState.value >= 1f } }
@@ -510,15 +570,8 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
         } else if (slide == null) {
             BrandBackdrop()
         } else {
-            AnimatedContent(
-                targetState = slide,
-                contentKey = { it.id },
-                transitionSpec = { horizontalSlide(state.direction) },
-                label = "art",
-            ) { item ->
-                // Mirrored, so the art's subject sits on the left and the glass under the text on the right.
-                GlassBackdrop(repo.backdrop(item), soft = repo.backdrop(item, 320), blur = 64.dp, reach = 0.12f, modifier = if (heroRight) Modifier.graphicsLayer { scaleX = -1f } else Modifier)
-            }
+            // Mirrored, so the art's subject sits on the left and the glass under the text on the right.
+            com.finmax.ui.components.HeroArt(art, mirrored = heroRight, direction = state.direction)
         }
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = rowsIn }.background(Fm.Bg))
 
@@ -526,6 +579,7 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
 
         // ---- Hero carousel ----
         when {
+            slide == null && state.loading -> HeroPlaceholder(heroRight, Modifier.align(if (heroRight) Alignment.TopEnd else Alignment.TopStart))
             slide != null -> Column(
                 (if (heroRight) Modifier.align(Alignment.TopEnd).padding(end = Fm.SafeH, top = 68.dp) else Modifier.padding(start = Fm.SafeH, top = 68.dp))
                     .width(580.dp)
@@ -539,13 +593,13 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
                 AnimatedContent(
                     targetState = slide,
                     contentKey = { it.id },
-                    transitionSpec = { horizontalSlide(state.direction, delayMs = 90) },
+                    transitionSpec = { horizontalSlide(state.direction, delayMs = 40) },
                     label = "hero",
                     modifier = Modifier.height(322.dp),
                 ) { item -> SlideInfo(item, repo, heroRight) }
                 Spacer(Modifier.height(12.dp))
                 HeroActions(
-                    item = slide,
+                    slide = slide,
                     repo = repo,
                     nav = nav,
                     playReq = playReq,
@@ -573,16 +627,18 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
                         translationY = (1f - rowsIn) * size.height
                     }
                     .focusRequester(rowsReq)
-                    .onFocusChanged { if (it.hasFocus) state.inRows = true }
+                    // Not on screen, not in reach: Down from the top bar must not land in rows still loading.
+                    .focusProperties { onEnter = { if (!browsing) cancelFocusChange() } }.focusGroup()
+                    .onFocusChanged { rowsHold[0] = it.hasFocus; if (it.hasFocus) state.inRows = true }
                     .onPreviewKeyEvent { e ->
                         val k = e.nativeKeyEvent
                         val vertical = k.keyCode == KeyEvent.KEYCODE_DPAD_UP || k.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-                        if (vertical && k.action == KeyEvent.ACTION_DOWN) held = k.repeatCount > 0
                         val up = k.keyCode == KeyEvent.KEYCODE_DPAD_UP && k.action == KeyEvent.ACTION_DOWN
                         val down = k.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && k.action == KeyEvent.ACTION_DOWN
                         when {
-                            // A held key waits for the current glide, so rows step by steadily instead of skipping.
-                            vertical && k.action == KeyEvent.ACTION_DOWN && k.repeatCount > 0 && glide?.isActive == true -> true
+                            // A held key steps steadily, and never further than the list has followed.
+                            vertical && k.action == KeyEvent.ACTION_DOWN && k.repeatCount > 0 &&
+                                (k.eventTime - stepped[0] < com.finmax.ui.components.HeldRowMs || kotlin.math.abs(state.focusedRow - state.rows.firstVisibleItemIndex) > 1) -> true
                             // Nothing below the last row: swallow Down so focus search can't bounce around.
                             down && state.focusedRow == state.sections.lastIndex -> true
                             up && state.inRows && state.focusedRow == 0 && slide != null -> { backToHero(); true }
@@ -594,7 +650,7 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
                     // Only the focused row is lit, like Netflix; the next one peeks in dimmed.
                     val active by remember(i) { androidx.compose.runtime.derivedStateOf { state.focusedRow == i } }
                     val lit = animateFloatAsState(if (active) 1f else 0.32f, move(), label = "lit")
-                    Box(Modifier.graphicsLayer { alpha = lit.value }) {
+                    Box(Modifier.dimmed { lit.value }) {
                     HomeRow(
                         section = section,
                         repo = repo,
@@ -604,7 +660,8 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
                             if (section.kind != RowKind.GENRES) state.focused = item
                             if (state.focusedRow != i || state.rows.firstVisibleItemIndex != i) {
                                 state.focusedRow = i
-                                glide = scope.launch { state.rows.glideTo(i, held) }
+                                stepped[0] = android.os.SystemClock.uptimeMillis()
+                                scope.launch { glide.to(i) }
                             }
                         },
                     )
@@ -656,9 +713,33 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
     }
 }
 
-internal fun horizontalSlide(direction: Int, delayMs: Int = 0): ContentTransform =
-    (slideInHorizontally(tween(460, delayMs, FastOutSlowInEasing)) { w -> w * direction / 5 } + fadeIn(tween(380, delayMs))) togetherWith
-        (slideOutHorizontally(tween(400, easing = FastOutSlowInEasing)) { w -> -w * direction / 5 } + fadeOut(tween(260)))
+/** Where the featured title will be, while it loads: quiet shapes, only once the wait is noticeable. */
+@Composable
+internal fun HeroPlaceholder(right: Boolean, modifier: Modifier) {
+    val shown = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { delay(300); shown.animateTo(1f, tween(400)) }
+    Column(
+        modifier.padding(start = if (right) 0.dp else Fm.SafeH, end = if (right) Fm.SafeH else 0.dp, top = 68.dp).width(580.dp).graphicsLayer { alpha = shown.value },
+        horizontalAlignment = if (right) Alignment.End else Alignment.Start,
+    ) {
+        @Composable fun bar(w: Dp, h: Dp) = com.finmax.ui.components.Bone(Modifier.size(w, h), CircleShape)
+        Column(Modifier.height(322.dp), Arrangement.spacedBy(12.dp, Alignment.Bottom), if (right) Alignment.End else Alignment.Start) {
+            com.finmax.ui.components.Bone(Modifier.size(380.dp, 96.dp), HomeCardShape)
+            bar(520.dp, 12.dp); bar(560.dp, 12.dp); bar(430.dp, 12.dp)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.height(com.finmax.ui.components.PlayRowHeight), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            bar(60.dp, 60.dp); bar(86.dp, 44.dp); bar(44.dp, 44.dp)
+        }
+    }
+}
+
+internal fun horizontalSlide(direction: Int, delayMs: Int = 0) = ContentTransform(
+    slideInHorizontally(tween(420, delayMs, com.finmax.ui.components.QuickOut)) { w -> w * direction / 5 } + fadeIn(tween(260, delayMs)),
+    slideOutHorizontally(tween(300, easing = com.finmax.ui.components.QuickOut)) { w -> -w * direction / 5 } + fadeOut(tween(180)),
+    // Unclipped, or a title sliding in is cut off at the edge of its column.
+    sizeTransform = androidx.compose.animation.SizeTransform(clip = false),
+)
 
 /**
  * One dot per carousel title, no container or numbers. The current one stretches into a pill that
@@ -685,24 +766,32 @@ internal fun HeroDots(index: Int, count: Int, fill: () -> Float, modifier: Modif
  */
 @Composable
 private fun HeroActions(
-    item: BaseItemDto,
+    slide: BaseItemDto,
     repo: MediaRepository,
     nav: Navigator,
     playReq: FocusRequester,
     onStep: (Int) -> Unit,
     onDown: () -> Unit,
 ) {
-    var fav by remember(item.id) { mutableStateOf(item.userData?.isFavorite == true) }
+    val item = slide.live()
+    val fav = item.userData?.isFavorite == true
     var firstFocused by remember { mutableStateOf(false) }
     var lastFocused by remember { mutableStateOf(false) }
+    val stepped = remember { longArrayOf(0L) }
+    // A held key pages at a pace the slides can follow.
+    fun step(by: Int, e: KeyEvent) {
+        if (e.repeatCount > 0 && e.eventTime - stepped[0] < com.finmax.ui.components.HeldSlideMs) return
+        stepped[0] = e.eventTime
+        onStep(by)
+    }
     Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.height(com.finmax.ui.components.PlayRowHeight).onPreviewKeyEvent { e ->
             if (e.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
             when (e.nativeKeyEvent.keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> if (firstFocused) { onStep(-1); true } else false
-                KeyEvent.KEYCODE_DPAD_RIGHT -> if (lastFocused) { onStep(1); true } else false
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (firstFocused) { step(-1, e.nativeKeyEvent); true } else false
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (lastFocused) { step(1, e.nativeKeyEvent); true } else false
                 KeyEvent.KEYCODE_DPAD_DOWN -> { onDown(); true }
                 else -> false
             }
@@ -718,7 +807,7 @@ private fun HeroActions(
         IconButton(
             if (fav) Ic.Check else Ic.Add,
             if (fav) "In My List" else "Add to My List",
-            { FinmaxApp.instance.appScope.launch { runCatching { fav = repo.setFavorite(item.id, !fav) } } },
+            { FinmaxApp.instance.appScope.launch { runCatching { repo.setFavorite(item.id, !fav) } } },
             active = fav,
             modifier = Modifier.onFocusChanged { lastFocused = it.isFocused }.focusMemory("hero/fav"),
         )
@@ -740,13 +829,19 @@ private fun HomeRow(
     // line), so moving focus doesn't recompose the whole row.
     val focusedIndex = remember { mutableIntStateOf(-1) }
     val rowFocused = remember { mutableStateOf(false) }
-    var held by remember { mutableStateOf(false) }
+    val stepped = remember { longArrayOf(0L) }
     val genres = section.kind == RowKind.GENRES
     // Poster rows pin the focused card to the row start and widen it (Netflix). Genre tiles and the
     // already-wide Continue Watching / Next Up cards just scroll as far as needed (Prime Video).
     val pinned = section.kind == RowKind.POSTER
     val sizes = remember(section.kind, section.key) { cardSizes(section) }
-    val motion = remember { RowMotion() }
+    val here = com.finmax.ui.LocalEntry.current
+    // Coming back to the page, the card that had the focus is the wide one. Near the row's end that isn't
+    // the first in view, and widening that one instead pushed the focused card out of the list.
+    val motion = remember {
+        val at = if (here.focusKey == "${section.key}/all") section.items.size else section.items.indexOfFirst { "${section.key}/${it.id}" == here.focusKey }
+        RowMotion(if (at >= 0) at else listState.firstVisibleItemIndex)
+    }
     // Where focus lands when it enters the row: the card it last left, else the first. Without this the
     // focus search picks whichever card is geometrically nearest, usually the second.
     val entry = remember { FocusRequester() }
@@ -755,16 +850,35 @@ private fun HomeRow(
     val startIndex by remember {
         androidx.compose.runtime.derivedStateOf { listState.layoutInfo.visibleItemsInfo.firstOrNull { it.offset >= 0 }?.index ?: 0 }
     }
+    // The row changed under the focus (something was watched): the focused card may have another place now.
+    LaunchedEffect(section.items) {
+        val at = section.items.indexOfFirst { "${section.key}/${it.id}" == here.focusKey }
+        // The list holds on to the card that was at its start, so one that moved to the front is out of view.
+        if (at >= 0 && !pinned) {
+            androidx.compose.runtime.withFrameNanos {}
+            val view = listState.layoutInfo
+            if (view.visibleItemsInfo.none { it.index == at && it.offset >= 0 && it.offset + it.size <= view.viewportEndOffset }) listState.scrollToItem(at)
+        }
+        if (focusedIndex.intValue < 0) return@LaunchedEffect
+        if (at >= 0 && at != focusedIndex.intValue) {
+            focusedIndex.intValue = at
+            if (pinned && rowFocused.value) motion.moveTo(at, listState)
+        } else if (at < 0) {
+            focusedIndex.intValue = focusedIndex.intValue.coerceAtMost(section.items.lastIndex)
+            if (pinned) motion.open(focusedIndex.intValue)
+        }
+    }
     Column(
-        Modifier.onFocusChanged {
-            rowFocused.value = it.hasFocus
-            if (!it.hasFocus && pinned) scope.launch { motion.close() }
-        }.onPreviewKeyEvent { e ->
+        Modifier.onFocusChanged { rowFocused.value = it.hasFocus }.onPreviewKeyEvent { e ->
             val k = e.nativeKeyEvent
             val horizontal = k.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || k.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-            if (horizontal && k.action == KeyEvent.ACTION_DOWN) held = k.repeatCount > 0
+            if (horizontal && k.action == KeyEvent.ACTION_DOWN) {
+                // A held key steps at a pace the row can follow.
+                if (k.repeatCount > 0 && k.eventTime - stepped[0] < com.finmax.ui.components.HeldStepMs) return@onPreviewKeyEvent true
+                stepped[0] = k.eventTime
+            }
             // Right past the last card stays put instead of jumping to whatever lies beyond (the top bar).
-            k.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && k.action == KeyEvent.ACTION_DOWN && focusedIndex.intValue == section.items.lastIndex
+            k.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && k.action == KeyEvent.ACTION_DOWN && focusedIndex.intValue == section.items.lastIndex + (if (section.seeAll != null) 1 else 0)
         },
     ) {
         if (!genres) {
@@ -790,9 +904,10 @@ private fun HomeRow(
                         if (item.id != handedOff) handedOff = null
                         focusedIndex.intValue = i
                         onFocused(item)
-                        if (pinned) scope.launch { motion.moveTo(i, listState, held) }
+                        if (pinned) scope.launch { motion.moveTo(i, listState) }
                     }
-                    if (genres) {
+                    if (item.id == com.finmax.ui.library.PickTileItem.id) com.finmax.ui.library.PickTile({ nav.push(Route.Pick) }, focus, onFocused = { focused() })
+                    else if (genres) {
                         GenreTile(
                             item.name ?: "", genreArt[item.name], i,
                             onClick = { nav.push(Route.Genre(item.name ?: "", null)) },
@@ -807,37 +922,51 @@ private fun HomeRow(
                             landscapeOnly = section.kind == RowKind.LANDSCAPE,
                             // Load the wide art ahead of the focus so it is there when the card opens.
                             preload = remember(i) {
-                                androidx.compose.runtime.derivedStateOf { i == 0 || (focusedIndex.intValue >= 0 && i - focusedIndex.intValue in -1..2) }
+                                androidx.compose.runtime.derivedStateOf { i == 0 || (if (focusedIndex.intValue >= 0) i - focusedIndex.intValue in -1..2 else i == startIndex) }
                             }.value,
                             onClick = { nav.open(item) },
+                            onHold = item.cardMenu(nav, section.seeAll, section.key),
                             onFocused = { focused() },
                             modifier = focus.playKey(item, nav),
                         )
                     }
                 }
+                section.seeAll?.let { all ->
+                    item(key = "all") {
+                        val i = section.items.size
+                        val isEntry by remember(i) { androidx.compose.runtime.derivedStateOf { i == startIndex } }
+                        com.finmax.ui.components.SeeAllCard(
+                            { nav.push(all) },
+                            Modifier.focusMemory("${section.key}/all").then(if (isEntry) Modifier.focusRequester(entry) else Modifier)
+                                .size(if (genres) 156.dp else sizes.restW, if (genres) 86.dp else sizes.restH)
+                                .onFocusChanged {
+                                    if (!it.isFocused) return@onFocusChanged
+                                    focusedIndex.intValue = i
+                                    onFocused(section.items.last())
+                                    if (pinned) scope.launch { motion.moveTo(i, listState) }
+                                },
+                            focusedScale = 1f,
+                        )
+                    }
+                }
             }
         }
-        if (section.kind == RowKind.POSTER) RowInfo(section, focusedIndex, rowFocused)
+        if (section.kind == RowKind.POSTER) RowInfo(section, focusedIndex, startIndex, rowFocused)
     }
 }
 
-/** Netflix-style facts for the focused card, under its row. */
+/**
+ * Netflix-style facts for the open card, under its row. The space and the text are always there and only
+ * the focus lights them: rows changing height as the focus passed made the page jump under the glide.
+ */
 @Composable
-private fun RowInfo(section: HomeSection, focusedIndex: androidx.compose.runtime.IntState, rowFocused: androidx.compose.runtime.State<Boolean>) {
-    val info = section.items.getOrNull(focusedIndex.intValue)
-    // Keeps the last card while focus is between cards (the index is briefly unset then): hiding
-    // the block for that moment skipped the old text's fade-out.
-    val shown = androidx.compose.runtime.remember { mutableStateOf(info) }
-    if (info != null) shown.value = info
-    // Opens at full height in one step and only fades in: animating its height would re-lay
-    // out every row below on each frame, which this hardware can't do in time.
-    androidx.compose.animation.AnimatedVisibility(
-        rowFocused.value && shown.value != null,
-        enter = fadeIn(tween(450, 60, com.finmax.ui.components.FadeEasing)),
-        exit = androidx.compose.animation.ExitTransition.None,
-        label = "rowInfo",
-    ) {
-        shown.value?.let { com.finmax.ui.components.FocusSwap(it, key = { i -> i.id }) { item -> CardInfo(item, section.kind) } }
+private fun RowInfo(section: HomeSection, focusedIndex: androidx.compose.runtime.IntState, startIndex: Int, rowFocused: androidx.compose.runtime.State<Boolean>) {
+    // On "See all" there is no title to tell about; the last one's facts keep the line's height, unseen.
+    val title = section.items.getOrNull(focusedIndex.intValue.takeIf { it >= 0 } ?: startIndex)
+    val item = title ?: section.items.lastOrNull() ?: return
+    val shown = animateFloatAsState(if (rowFocused.value && title != null) 1f else 0f, tween(140), label = "rowInfo")
+    Box(Modifier.graphicsLayer { alpha = shown.value }) {
+        com.finmax.ui.components.FocusSwap(item, key = { it.id }) { CardInfo(it.live(), section.kind) }
     }
 }
 
@@ -861,7 +990,7 @@ private fun cardSizes(section: HomeSection): CardSizes = when (section.kind) {
  */
 @Composable
 private fun HomeCard(
-    item: BaseItemDto,
+    loaded: BaseItemDto,
     repo: MediaRepository,
     size: CardSizes,
     openness: () -> Float,
@@ -870,9 +999,11 @@ private fun HomeCard(
     landscapeOnly: Boolean,
     preload: Boolean,
     onClick: () -> Unit,
+    onHold: (() -> Unit)?,
     onFocused: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val item = loaded.live()
     val context = LocalContext.current
     // Fixed-size requests: the card resizing must not make Coil reload the art each frame.
     fun request(url: String?) = url?.let { ImageRequest.Builder(context).data(it).size(coil3.size.Size.ORIGINAL).build() }
@@ -904,6 +1035,7 @@ private fun HomeCard(
             preview?.let { if (it.item?.id == item.id && it.reveal) it.carry = true }
             onClick()
         },
+        onLongClick = onHold,
         modifier = modifier
             .layout { measurable, _ ->
                 // Read only in layout and draw (never in composition), so the motion doesn't recompose cards.
@@ -1089,22 +1221,22 @@ private fun SlideInfo(item: BaseItemDto, repo: MediaRepository, right: Boolean) 
     }
 }
 
-/** Large expanded title for items without logo art; scales down for long names. */
+/** Large expanded title for items without logo art; scales down for long names. [caps] are for a title's own name, not for headings. */
 @Composable
-fun BigTitle(name: String, modifier: Modifier = Modifier, maxLines: Int = 2, textAlign: TextAlign? = null, scale: Float = 1f) {
+fun BigTitle(name: String, modifier: Modifier = Modifier, maxLines: Int = 2, textAlign: TextAlign? = null, scale: Float = 1f, caps: Boolean = true) {
     val base = when {
         name.length <= 10 -> MaterialTheme.typography.displayLarge
         name.length <= 22 -> MaterialTheme.typography.displayMedium
         else -> MaterialTheme.typography.displaySmall
     }
     val style = if (scale == 1f) base else base.copy(fontSize = base.fontSize * scale, lineHeight = base.lineHeight * scale)
-    Text(name.uppercase(), style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = textAlign, modifier = modifier)
+    Text(if (caps) name.uppercase() else name, style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = textAlign, modifier = modifier)
 }
 
 /** ★★★½☆ 7.4  │  2h 35m  │  PG-13 */
 @Composable
 /** [ends]: "ends 20:12", shown after the runtime, joined by a dot. */
-fun RatingLine(item: BaseItemDto, modifier: Modifier = Modifier, ends: String? = null) {
+fun RatingLine(item: BaseItemDto, modifier: Modifier = Modifier, ends: String? = null, /** The outlined tag at its end. */ tag: String? = item.officialRating) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         val parts = mutableListOf<@Composable () -> Unit>()
         item.communityRating?.let { r ->
@@ -1136,7 +1268,7 @@ fun RatingLine(item: BaseItemDto, modifier: Modifier = Modifier, ends: String? =
                 }
             }
         }
-        item.officialRating?.let { parts += { com.finmax.ui.components.Badge(it) } }
+        tag?.let { parts += { com.finmax.ui.components.Badge(it) } }
         parts.forEachIndexed { i, p ->
             if (i > 0) Hairline(Modifier.height(12.dp), vertical = true, alpha = 0.4f)
             p()

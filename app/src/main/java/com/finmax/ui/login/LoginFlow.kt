@@ -403,6 +403,7 @@ fun FmTextField(
             keyboard?.show()
         }
     }
+    com.finmax.data.TypedFromPhone((focused || editing) && !password, onChange)
     val touch = com.finmax.ui.Device.touch
     val shape = com.finmax.ui.components.ButtonShape
     val textStyle = MaterialTheme.typography.titleMedium.copy(color = Fm.Text, fontWeight = FontWeight.Medium)

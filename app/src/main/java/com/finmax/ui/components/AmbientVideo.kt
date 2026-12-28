@@ -162,6 +162,12 @@ fun AmbientVideo(
             when {
                 handedOver -> Unit // a handed-over player now belongs to the player screen
                 carry -> PreviewHandOff.put(item.id, p, film = resumeMs != null || parked?.film == true)
+                // Another page is fading in. release() waits for the decoder, which held that fade up for up to a
+                // second; stop() lets go of it on the player's own thread, and the rest is quick afterwards.
+                foreground && nav.top.route !is com.finmax.ui.Route.Player -> {
+                    p.stop()
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ p.release() }, 900)
+                }
                 else -> p.release()
             }
         }

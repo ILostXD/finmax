@@ -29,21 +29,31 @@
 - Featured carousel and Netflix-style rows, with previews that play when a card stays focused and continue in the player without restarting.
 - Details pages with background clips, full cast and crew, seasons and episodes, and a page for each cast member.
 - Continue Watching and Next Up, optionally merged into one row. Home rows can be reordered and hidden.
-- Movies and shows with sorting, filters and genres; collections, playlists and My List.
+- Movies and shows with sorting, filters and genres; collections, playlists and My List. Any row opens as a full page.
+- Hold a card for its menu: play, My List, mark watched, rate, or take it off Continue Watching.
+- *Pick for me*: say how much time you have and what mood you're in, and get three titles you haven't seen.
+- A history of everything watched. Watched marks and progress update everywhere at once.
 
 **Phones and tablets**
 - The same app and design, laid out for touch, upright or sideways.
 - A movie starts playing on its page, and Play carries on from there. Scroll down and its buttons move into the top bar.
-- Three tab bar styles on phones: solid, see-through, or a floating glass pill.
-- A player with touch controls and double-tap to skip.
+- Three tab bar styles: solid, see-through, or a floating glass pill.
+- A player with touch controls and double-tap to skip. Leave the app and the film carries on in a small window.
+
+**Phone and TV together**
+- Send a film from the phone to the TV and back; it carries on from the same second.
+- Use the phone as a remote, with a timeline, a D-pad and the phone's keyboard.
+- Pair with a Google TV or Android TV once, and the phone can also turn it on and open finmax there.
 
 **Search and Discover**
 - One search for your library and for titles you don't have yet, with type, genre, watched and sorting filters.
 - Discover: trending, popular and upcoming titles, requested through Seerr, Jellyseerr or HolyArrs.
+- Pages for actors and crew with everything else they were in, also what isn't in your library.
 
 **Playback**
 - Direct play wherever the device can decode the file; the server converts only what it can't.
 - Two engines: ExoPlayer, and mpv for styled ASS/SSA subtitles, selected automatically.
+- A sleep timer: after a while, or at the end of the episode.
 - Refresh-rate matching, episode queue, skipping intros, recaps and credits, trickplay thumbnails.
 - AC3, E-AC3 and DTS audio decoded on the device when it has no decoder of its own.
 
@@ -54,6 +64,7 @@
 - Size, position, background and drop shadow options.
 
 **With HolyArrs (optional)**
+- A Requests page where pictures fill with colour as they download, and a message when something is ready.
 - Report a bad copy from the player or the details page. Managers can pick a replacement.
 - After a movie, season or show, finmax can offer to delete it. It always asks first, and you can undo.
 - Save a subtitle timing fix for every device.
@@ -83,6 +94,10 @@ Seerr, Jellyseerr and Bazarr keep working as before. Without HolyArrs, none of i
 <tr>
 <td><img src="docs/screenshots/discover.jpg" alt="Discover"></td>
 <td><img src="docs/screenshots/series.jpg" alt="Series details"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/requests.jpg" alt="Requests on their way"></td>
+<td><img src="docs/screenshots/pick.jpg" alt="Pick for me"></td>
 </tr>
 </table>
 

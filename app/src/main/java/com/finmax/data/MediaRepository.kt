@@ -2,6 +2,9 @@ package com.finmax.data
 
 import com.finmax.holyarrs.HolyArrsCleanup
 import com.finmax.holyarrs.OtherViewer
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.jellyfin.sdk.api.client.extensions.playlistsApi
 import org.jellyfin.sdk.api.client.extensions.genresApi
 import org.jellyfin.sdk.api.client.extensions.imageApi
@@ -24,6 +27,7 @@ import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.MediaType
 import org.jellyfin.sdk.model.api.RecommendationDto
 import org.jellyfin.sdk.model.api.SortOrder
+import org.jellyfin.sdk.model.api.UpdateUserItemDataDto
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.api.request.GetLatestMediaRequest
 import org.jellyfin.sdk.model.api.request.GetNextUpRequest
@@ -55,6 +59,7 @@ enum class FilterChoice(val label: String, val filter: ItemFilter?) {
 class MediaRepository(private val session: Session) {
     private val api = session.api
     private val userId = session.userId
+    private val settings get() = com.finmax.FinmaxApp.instance.settings
 
     private val cardFields = listOf(
         ItemFields.OVERVIEW, ItemFields.GENRES, ItemFields.PRIMARY_IMAGE_ASPECT_RATIO,
@@ -66,20 +71,47 @@ class MediaRepository(private val session: Session) {
         ItemFields.REMOTE_TRAILERS, ItemFields.TRICKPLAY, ItemFields.PRODUCTION_LOCATIONS,
     )
 
+    /** Titles from the server also bring what is known about them up to date. */
+    private suspend fun live(load: suspend () -> List<BaseItemDto>): List<BaseItemDto> {
+        val asked = LiveItems.now()
+        return load().also { if (current) LiveItems.loaded(it, asked) }
+    }
+
+    /** False for a profile that is only being looked at ("Who's watching?"). */
+    private val current get() = com.finmax.FinmaxApp.instance.sessions.session.value === session
+
     suspend fun views(): List<BaseItemDto> =
         api.userViewsApi.getUserViews(userId = userId).content.items.filter { it.collectionType in SupportedViews }
 
-    suspend fun resume(limit: Int = 24): List<BaseItemDto> = api.itemsApi.getResumeItems(
-        GetResumeItemsRequest(userId = userId, limit = limit, fields = cardFields, mediaTypes = listOf(MediaType.VIDEO), enableUserData = true),
-    ).content.items
+    suspend fun resume(limit: Int = 24): List<BaseItemDto> = live {
+        api.itemsApi.getResumeItems(
+            GetResumeItemsRequest(userId = userId, limit = limit, fields = cardFields, mediaTypes = listOf(MediaType.VIDEO), enableUserData = true),
+        ).content.items
+    }
 
-    suspend fun nextUp(limit: Int = 24, seriesId: UUID? = null): List<BaseItemDto> = api.tvShowsApi.getNextUp(
-        GetNextUpRequest(userId = userId, limit = limit, fields = cardFields, seriesId = seriesId, enableResumable = false, enableUserData = true),
-    ).content.items
+    suspend fun nextUp(limit: Int = 24, seriesId: UUID? = null): List<BaseItemDto> = live {
+        api.tvShowsApi.getNextUp(
+            GetNextUpRequest(userId = userId, limit = limit, fields = cardFields, seriesId = seriesId, enableResumable = false, enableUserData = true),
+        ).content.items.let { all ->
+            val hidden = if (seriesId == null) settings.hiddenNext(session.user.userId) else emptySet()
+            all.filter { it.id.toString() !in hidden }
+        }
+    }
 
-    suspend fun latest(parentId: UUID, limit: Int = 24): List<BaseItemDto> = api.userLibraryApi.getLatestMedia(
-        GetLatestMediaRequest(userId = userId, parentId = parentId, limit = limit, fields = cardFields, groupItems = true),
-    ).content
+    /** Half-watched first, then the next episode of shows not already in progress. */
+    suspend fun continueWatching(limit: Int = 24, begun: Boolean = true, next: Boolean = true): List<BaseItemDto> = kotlinx.coroutines.coroutineScope {
+        val resume = async { if (begun) resume(limit) else emptyList() }
+        val after = async { if (next) nextUp(limit) else emptyList() }
+        val r = resume.await()
+        val busy = r.mapNotNull { it.seriesId }.toSet()
+        (r + after.await().filter { it.seriesId !in busy }).distinctBy { it.id }
+    }
+
+    suspend fun latest(parentId: UUID, limit: Int = 24): List<BaseItemDto> = live {
+        api.userLibraryApi.getLatestMedia(
+            GetLatestMediaRequest(userId = userId, parentId = parentId, limit = limit, fields = cardFields, groupItems = true),
+        ).content
+    }
 
     suspend fun recommendations(): List<RecommendationDto> =
         api.moviesApi.getMovieRecommendations(userId = userId, fields = cardFields, categoryLimit = 3, itemLimit = 16).content
@@ -95,6 +127,19 @@ class MediaRepository(private val session: Session) {
             }
             .sortedBy { it.name }
 
+    /** Every genre as the server spells it. */
+    suspend fun genreNames(): List<String> = api.genresApi.getGenres(userId = userId).content.items.mapNotNull { it.name }
+
+    /** Unwatched movies and shows in any order, of any of [genres] (server spelling) when given. */
+    suspend fun unwatched(genres: List<String>?): List<BaseItemDto> = live {
+        api.itemsApi.getItems(
+            GetItemsRequest(
+                userId = userId, recursive = true, includeItemTypes = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES), genres = genres,
+                filters = listOf(ItemFilter.IS_UNPLAYED), sortBy = listOf(ItemSortBy.RANDOM), limit = 300, fields = cardFields, enableUserData = true,
+            ),
+        ).content.items
+    }
+
     /** Real server names behind each merged genre, so browsing one finds all of them. */
     private val genreMembers = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
 
@@ -109,6 +154,15 @@ class MediaRepository(private val session: Session) {
         limit: Int = 60,
         recursive: Boolean = true,
         personIds: List<UUID>? = null,
+        ids: List<UUID>? = null,
+    ): BaseItemDtoQueryResult {
+        val asked = LiveItems.now()
+        return load(parentId, types, sort, filter, genre, search, start, limit, recursive, personIds, ids).also { if (current) LiveItems.loaded(it.items, asked) }
+    }
+
+    private suspend fun load(
+        parentId: UUID?, types: List<BaseItemKind>?, sort: SortChoice, filter: FilterChoice, genre: String?,
+        search: String?, start: Int, limit: Int, recursive: Boolean, personIds: List<UUID>?, ids: List<UUID>?,
     ): BaseItemDtoQueryResult = api.itemsApi.getItems(
         GetItemsRequest(
             userId = userId,
@@ -121,6 +175,7 @@ class MediaRepository(private val session: Session) {
             genres = genre?.let { (genreMembers[it] ?: setOf(it)).toList() },
             searchTerm = search,
             personIds = personIds,
+            ids = ids,
             startIndex = start,
             limit = limit,
             fields = cardFields,
@@ -133,12 +188,23 @@ class MediaRepository(private val session: Session) {
         types = listOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE), sort = SortChoice.PLAYED, filter = FilterChoice.WATCHED, limit = limit,
     ).items
 
-    suspend fun item(id: UUID): BaseItemDto =
-        api.itemsApi.getItems(GetItemsRequest(userId = userId, ids = listOf(id), fields = detailFields, enableUserData = true))
-            .content.items.firstOrNull() ?: error("Item not found")
+    suspend fun item(id: UUID): BaseItemDto = live {
+        api.itemsApi.getItems(GetItemsRequest(userId = userId, ids = listOf(id), fields = detailFields, enableUserData = true)).content.items
+    }.firstOrNull() ?: error("Item not found")
 
-    /** TMDB id → item id for every movie and show, keyed like Discover's titles ("movie/603"). */
-    suspend fun tmdbIds(): Map<String, String> = api.itemsApi.getItems(
+    private val tmdbLock = kotlinx.coroutines.sync.Mutex()
+    private var tmdbKnown: Pair<Long, Map<String, String>>? = null
+
+    /** "movie/603" / "tv/1399" (TMDB ids) → item id, for everything this profile can see. Kept for five minutes. */
+    suspend fun tmdbIds(): Map<String, String> = tmdbLock.withLock {
+        val now = System.currentTimeMillis()
+        tmdbKnown?.let { (at, map) -> if (now - at < 5 * 60_000) return@withLock map }
+        askTmdbIds().also { tmdbKnown = now to it }
+    }
+
+    fun forgetTmdbIds() { tmdbKnown = null }
+
+    private suspend fun askTmdbIds(): Map<String, String> = api.itemsApi.getItems(
         GetItemsRequest(
             userId = userId, recursive = true, includeItemTypes = listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES),
             fields = listOf(ItemFields.PROVIDER_IDS), enableUserData = false, enableImages = false,
@@ -165,17 +231,18 @@ class MediaRepository(private val session: Session) {
     }.getOrNull()
 
     suspend fun seasons(seriesId: UUID): List<BaseItemDto> =
-        api.tvShowsApi.getSeasons(seriesId = seriesId, userId = userId, fields = cardFields, enableUserData = true).content.items
+        live { api.tvShowsApi.getSeasons(seriesId = seriesId, userId = userId, fields = cardFields, enableUserData = true).content.items }
 
     /** Episodes of one season, or of the whole series in airing order when [seasonId] is null. */
-    suspend fun episodes(seriesId: UUID, seasonId: UUID? = null): List<BaseItemDto> =
+    suspend fun episodes(seriesId: UUID, seasonId: UUID? = null): List<BaseItemDto> = live {
         api.tvShowsApi.getEpisodes(
             seriesId = seriesId, userId = userId, seasonId = seasonId,
             fields = cardFields + ItemFields.MEDIA_SOURCES, enableUserData = true,
         ).content.items
+    }
 
-    suspend fun similar(id: UUID): List<BaseItemDto> =
-        api.libraryApi.getSimilarItems(itemId = id, userId = userId, limit = 16, fields = cardFields).content.items
+    suspend fun similar(id: UUID, limit: Int = 16): List<BaseItemDto> =
+        live { api.libraryApi.getSimilarItems(itemId = id, userId = userId, limit = limit, fields = cardFields).content.items }
 
     suspend fun collectionItems(id: UUID): List<BaseItemDto> =
         items(parentId = id, sort = SortChoice.RELEASED, recursive = false, limit = 100).items.sortedBy { it.premiereDate }
@@ -187,9 +254,10 @@ class MediaRepository(private val session: Session) {
         items(types = listOf(BaseItemKind.PLAYLIST), sort = SortChoice.NAME, limit = 100).items
             .filter { it.mediaType != org.jellyfin.sdk.model.api.MediaType.AUDIO }
 
-    suspend fun playlistItems(id: UUID): List<BaseItemDto> =
+    suspend fun playlistItems(id: UUID): List<BaseItemDto> = live {
         api.playlistsApi.getPlaylistItems(playlistId = id, userId = userId, fields = cardFields + ItemFields.MEDIA_SOURCES, enableUserData = true)
             .content.items
+    }
 
     suspend fun addToPlaylist(playlistId: UUID, itemId: UUID) {
         api.playlistsApi.addItemToPlaylist(playlistId = playlistId, ids = listOf(itemId), userId = userId)
@@ -208,16 +276,53 @@ class MediaRepository(private val session: Session) {
         api.playlistsApi.removeItemFromPlaylist(playlistId = playlistId.toString(), entryIds = listOf(entryId))
     }
 
-    suspend fun setFavorite(id: UUID, favorite: Boolean) = if (favorite) {
-        api.userLibraryApi.markFavoriteItem(itemId = id, userId = userId).content.isFavorite
-    } else {
-        api.userLibraryApi.unmarkFavoriteItem(itemId = id, userId = userId).content.isFavorite
+    suspend fun setFavorite(id: UUID, favorite: Boolean) {
+        val data = if (favorite) api.userLibraryApi.markFavoriteItem(itemId = id, userId = userId) else api.userLibraryApi.unmarkFavoriteItem(itemId = id, userId = userId)
+        LiveItems.put(id, data.content)
+        LiveItems.changed()
     }
 
-    suspend fun setPlayed(id: UUID, played: Boolean) = if (played) {
-        api.playStateApi.markPlayedItem(itemId = id, userId = userId).content.played
-    } else {
-        api.playStateApi.markUnplayedItem(itemId = id, userId = userId).content.played
+    /** Thumbs up, thumbs down, or neither. */
+    suspend fun setLikes(id: UUID, likes: Boolean?) {
+        val data = if (likes == null) api.userLibraryApi.deleteUserItemRating(itemId = id, userId = userId) else api.userLibraryApi.updateUserItemRating(itemId = id, userId = userId, likes = likes)
+        LiveItems.put(id, data.content)
+    }
+
+    private suspend fun setPosition(id: UUID, ticks: Long) {
+        val data = api.itemsApi.updateItemUserData(itemId = id, userId = userId, data = UpdateUserItemDataDto(playbackPositionTicks = ticks))
+        LiveItems.put(id, data.content)
+    }
+
+    /**
+     * Takes a title off Continue Watching and Next Up: its position goes, its watched state stays. Without a
+     * position an episode would return as the show's next one, so it is hidden there too. Gives back the undo.
+     * The caller says [LiveItems.changed] when the lists may move.
+     */
+    suspend fun stopWatching(item: BaseItemDto): suspend () -> Unit {
+        val at = LiveItems.of(item)?.playbackPositionTicks ?: 0
+        if (at > 0) setPosition(item.id, 0)
+        if (item.type == BaseItemKind.EPISODE) settings.hideNext(session.user.userId, item.id.toString(), true)
+        return {
+            settings.hideNext(session.user.userId, item.id.toString(), false)
+            if (at > 0) setPosition(item.id, at)
+        }
+    }
+
+    suspend fun setPlayed(id: UUID, played: Boolean) {
+        val data = if (played) api.playStateApi.markPlayedItem(itemId = id, userId = userId) else api.playStateApi.markUnplayedItem(itemId = id, userId = userId)
+        LiveItems.put(id, data.content)
+        // Not on the page's own scope: Back right after pressing the button must not cut it off.
+        com.finmax.FinmaxApp.instance.appScope.launch { refresh(id) }
+    }
+
+    /** [id]'s watched state changed on the server: fetch it, and the show and season that count it. */
+    suspend fun refresh(id: UUID) {
+        runCatching {
+            val it = item(id)
+            val also = listOfNotNull(it.seriesId, it.seasonId).filter { p -> p != id }.map { p -> item(p) }
+            if (current) (also + it).forEach { i -> i.userData?.let { d -> LiveItems.put(i.id, d) } }
+        }
+        if (current) LiveItems.changed()
     }
 
     suspend fun currentUser() = api.userApi.getCurrentUser().content

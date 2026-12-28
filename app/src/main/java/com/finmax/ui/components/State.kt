@@ -24,6 +24,8 @@ sealed interface Load<out T> {
 /** Base for per-screen state holders kept in a back stack entry. */
 open class ScreenState : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** Which change to anyone's watched state this page already shows ([com.finmax.data.SyncOnChange]). */
+    var synced = com.finmax.data.LiveItems.changes
 
     fun <T> load(target: MutableState<Load<T>>, block: suspend () -> T): Job {
         if (target.value !is Load.Ok) target.value = Load.Loading

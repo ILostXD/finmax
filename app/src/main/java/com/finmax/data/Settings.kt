@@ -13,10 +13,16 @@ enum class PlayStyle(val label: String, val about: String) {
     TEXT("With text", "Says Play or Resume beside the icon"),
 }
 
-/** How a phone's tabs sit at the bottom edge. */
+/** The styles this device offers: a black bar looks out of place on a TV. */
+val tabBars get() = TabBar.entries.filter { it != TabBar.SOLID || com.finmax.ui.Device.touch }
+
+fun tabBarHere(s: AppSettings) = s.tabBar.takeIf { it in tabBars } ?: TabBar.FINMAX
+
+/** What the tabs lie on: at a phone's bottom edge, along the top everywhere else. */
 enum class TabBar(val label: String, val about: String) {
+    /** finmax's own look: no bar to see, the tabs lie on the page. */
+    FINMAX("finmax", "Tabs right on the page, without a bar"),
     SOLID("Solid", "Tabs on a black bar"),
-    CLEAR("See-through", "Tabs on a gradient the page fades into"),
     PILL("Floating pill", "Tabs on a glass pill above the page"),
 }
 
@@ -67,6 +73,8 @@ data class AppSettings(
     val discoverHolyArrs: Boolean = false,
     /** After the end of a movie, season or show: offer to delete it through HolyArrs. */
     val offerCleanup: Boolean = true,
+    /** Say so when something asked of HolyArrs has arrived. */
+    val tellArrivals: Boolean = true,
     val detailVideo: DetailVideo = DetailVideo.CLIPS,
     val detailVideoSound: Boolean = true,
     /** Home hero: title and buttons on the right over mirrored art (true) or on the left. */
@@ -84,10 +92,16 @@ data class AppSettings(
     val homeHidden: Set<String> = emptySet(),
     val playerEngine: PlayerEngine = PlayerEngine.AUTO,
     val subtitleShadow: SubShadow = SubShadow.SOFT,
-    val tabBar: TabBar = TabBar.SOLID,
+    val tabBar: TabBar = TabBar.FINMAX,
     val playStyle: PlayStyle = PlayStyle.ROUND,
     /** Opening finmax starts at "Who's watching?" instead of the last profile's Home. */
     val askProfile: Boolean = false,
+    /** The phone can drive finmax on the TV, and films move between them. */
+    val together: Boolean = true,
+    /** Phone and tablet: leaving finmax while a film plays keeps it in a small window. */
+    val floatingPlayer: Boolean = true,
+    /** Keep a private list on this device of what was watched and for how long. */
+    val viewingCount: Boolean = true,
     /** The first-time setup has been seen (or finmax was in use before it existed). */
     val setupDone: Boolean = false,
 ) {
@@ -147,6 +161,14 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
         get() = secure.get("bazarr_key")
         set(value) = secure.put("bazarr_key", value?.takeIf { it.isNotBlank() })
 
+    /** Episodes a profile took off Next Up. The show comes back by itself: once this one is played, the next is another. */
+    fun hiddenNext(user: String): Set<String> = prefs.getStringSet("hiddenNext/$user", emptySet())!!.toSet()
+    fun hideNext(user: String, episode: String, hide: Boolean) {
+        val now = hiddenNext(user)
+        val then = if (hide) now + episode else now - episode
+        if (then != now) prefs.edit().putStringSet("hiddenNext/$user", then).apply()
+    }
+
     fun update(block: (AppSettings) -> AppSettings) {
         val s = block(_state.value)
         _state.value = s
@@ -174,15 +196,19 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
             .putString("holyArrsUrl", s.holyArrsUrl)
             .putBoolean("discoverHolyArrs", s.discoverHolyArrs)
             .putBoolean("offerCleanup", s.offerCleanup)
+            .putBoolean("tellArrivals", s.tellArrivals)
             .putString("detailVideo", s.detailVideo.name)
             .putBoolean("detailVideoSound2", s.detailVideoSound)
             .putBoolean("heroRight", s.heroRight)
             .putBoolean("matchFps", s.matchFrameRate)
             .putBoolean("hMerge", s.homeMerge)
-            .putString("tabBar", s.tabBar.name)
+            .putString("tabBar2", s.tabBar.name)
             .putString("playStyle", s.playStyle.name)
             .putBoolean("askProfile", s.askProfile)
             .putBoolean("setupDone", s.setupDone)
+            .putBoolean("together", s.together)
+            .putBoolean("floating", s.floatingPlayer)
+            .putBoolean("viewingCount", s.viewingCount)
             .putBoolean("hPlaylists", s.homePlaylists)
             .putString("hOrder", s.homeOrder.joinToString(","))
             .putInt("saverMin", s.screensaverMin)
@@ -220,16 +246,21 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
             holyArrsUrl = prefs.getString("holyArrsUrl", d.holyArrsUrl)!!,
             discoverHolyArrs = prefs.getBoolean("discoverHolyArrs", d.discoverHolyArrs),
             offerCleanup = prefs.getBoolean("offerCleanup", d.offerCleanup),
+            tellArrivals = prefs.getBoolean("tellArrivals", d.tellArrivals),
             detailVideo = runCatching { DetailVideo.valueOf(prefs.getString("detailVideo", d.detailVideo.name)!!) }.getOrDefault(d.detailVideo),
             // v2 key: the default became on, and the old key held the old default.
             detailVideoSound = prefs.getBoolean("detailVideoSound2", d.detailVideoSound),
             heroRight = prefs.getBoolean("heroRight", d.heroRight),
             matchFrameRate = prefs.getBoolean("matchFps", d.matchFrameRate),
             homeMerge = prefs.getBoolean("hMerge", d.homeMerge),
-            tabBar = runCatching { TabBar.valueOf(prefs.getString("tabBar", d.tabBar.name)!!) }.getOrDefault(d.tabBar),
+            // v2 key: the old one says Solid for everyone who never chose, which was the default. A chosen pill stays.
+            tabBar = runCatching { TabBar.valueOf(prefs.getString("tabBar2", null) ?: prefs.getString("tabBar", null).takeIf { it == "PILL" } ?: d.tabBar.name) }.getOrDefault(d.tabBar),
             playStyle = runCatching { PlayStyle.valueOf(prefs.getString("playStyle", d.playStyle.name)!!) }.getOrDefault(d.playStyle),
             askProfile = prefs.getBoolean("askProfile", d.askProfile),
             setupDone = prefs.getBoolean("setupDone", d.setupDone),
+            together = prefs.getBoolean("together", d.together),
+            floatingPlayer = prefs.getBoolean("floating", d.floatingPlayer),
+            viewingCount = prefs.getBoolean("viewingCount", d.viewingCount),
             homePlaylists = prefs.getBoolean("hPlaylists", d.homePlaylists),
             homeOrder = HomeRows.normalized(prefs.getString("hOrder", null)?.split(',') ?: d.homeOrder),
             screensaverMin = prefs.getInt("saverMin", d.screensaverMin),

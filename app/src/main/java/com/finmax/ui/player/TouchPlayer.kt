@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -120,7 +121,7 @@ internal fun TapLayer(onTap: () -> Unit, onSkip: (Long) -> Unit) {
 /** The player's controls for fingers: title and Back on top, play in the middle, timeline and choices below. */
 @Composable
 internal fun TouchControls(
-    pc: PlayerController, position: Long, duration: Long, onUse: () -> Unit,
+    pc: PlayerController, position: Long, duration: Long, waiting: Boolean, onUse: () -> Unit,
     thumb: @Composable (Long) -> Unit, chips: @Composable () -> Unit, onBack: () -> Unit,
 ) {
     val item = pc.item
@@ -144,7 +145,8 @@ internal fun TouchControls(
             }
             Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(if (Device.narrow) 28.dp else 48.dp), Alignment.CenterVertically) {
                 SkipButton("−10", "Back 10 seconds") { skip(-SKIP_MS) }
-                IconButton(
+                if (waiting) Box(Modifier.size(76.dp).clip(CircleShape)) { Spinner() }
+                else IconButton(
                     if (pc.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (pc.isPlaying) "Pause" else "Play",
                     { use { if (pc.player.isPlaying) pc.player.pause() else pc.player.play() } }, size = 76.dp,
                 )
@@ -166,14 +168,14 @@ private fun SkipButton(text: String, label: String, onClick: () -> Unit) =
 
 /** Touch or drag anywhere on the bar: the time and picture follow the finger, and letting go jumps there. */
 @Composable
-private fun Timeline(position: Long, duration: Long, buffered: Long, onUse: () -> Unit, thumb: @Composable (Long) -> Unit, onSeek: (Long) -> Unit) {
+internal fun Timeline(position: Long, duration: Long, buffered: Long, onUse: () -> Unit, thumb: @Composable (Long) -> Unit, onSeek: (Long) -> Unit) {
     var target by remember { mutableStateOf<Long?>(null) }
     val total by rememberUpdatedState(duration)
     val use by rememberUpdatedState(onUse)
     val seek by rememberUpdatedState(onSeek)
     val at = target ?: position
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(fmt(at), style = MaterialTheme.typography.labelLarge)
+        TimeText(at, duration, Alignment.CenterStart)
         BoxWithConstraints(
             Modifier.weight(1f).padding(horizontal = 14.dp).height(48.dp).pointerInput(Unit) {
                 fun time(x: Float) = (x / size.width * total).toLong().coerceIn(0, (total - 1_000).coerceAtLeast(0))
@@ -198,6 +200,6 @@ private fun Timeline(position: Long, duration: Long, buffered: Long, onUse: () -
                 Box(Modifier.offset(x = (maxWidth * f - 84.dp).coerceIn(0.dp, (maxWidth - 168.dp).coerceAtLeast(0.dp)), y = (-78).dp)) { thumb(t) }
             }
         }
-        Text(fmt(duration - at), style = MaterialTheme.typography.labelLarge)
+        TimeText(duration - at, duration, Alignment.CenterEnd)
     }
 }

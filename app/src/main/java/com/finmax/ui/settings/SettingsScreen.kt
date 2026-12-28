@@ -1,5 +1,7 @@
 package com.finmax.ui.settings
 
+import com.finmax.ui.components.readByRemote
+import com.finmax.data.tabBarHere
 import android.view.KeyEvent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -44,6 +46,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -105,7 +109,7 @@ enum class Section(val title: String, val blurb: String) {
     ACCOUNT("Account", "Who's watching, profile PINs and servers."),
     PLAYBACK("Playback", "Quality, frame rate, skipping and what plays next."),
     SUBTITLES("Subtitles", "Language and how subtitles look."),
-    HOME("Home", "Which rows Home shows, and in what order."),
+    HOME("Home", "The tab bar, and which rows Home shows, in what order."),
     DETAILS("Details pages", "The video on a title's page, and how Play buttons look everywhere."),
     SCREENSAVER("Screensaver", "Your library's artwork when the TV sits idle."),
     DISCOVER("Discover", "Seerr, for trending titles and requests."),
@@ -263,6 +267,8 @@ private fun NavItem(s: Section, selected: Boolean, req: FocusRequester, initial:
             Icon(s.icon(), null, Modifier.size(if (touch) 24.dp else 18.dp), tint = if (focused) Fm.OnFocus else if (selected) Fm.Accent else Fm.TextFaint)
             Spacer(Modifier.width(if (touch) 18.dp else 12.dp))
             Text(s.title, style = if (com.finmax.ui.Device.narrow) MaterialTheme.typography.titleLarge else if (touch) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall)
+            // Where to go for the dot on the Settings icon.
+            if (s == Section.ABOUT && Updater.available != null) UpdateDot(Modifier.padding(start = 10.dp), onFocused = focused)
             // On a phone it opens a page of its own.
             if (com.finmax.ui.Device.narrow) { Spacer(Modifier.weight(1f)); Icon(Ic.Chevron, null, Modifier.size(20.dp), tint = Fm.TextFaint) }
         }
@@ -280,6 +286,7 @@ private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(Unit) { onScroll { list.scrolled() } }
     val scope = rememberCoroutineScope()
+    var cleared by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     // The first setting brings the page back to its top, so the title (and the subtitle preview,
     // which can't take focus) come back into view when you go up.
     val f = Modifier.focusRequester(first).onFocusChanged { if (it.isFocused) scope.launch { list.animateScrollToItem(0) } }
@@ -305,6 +312,29 @@ private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.
                 item {
                     ToggleRow("Choose a profile when finmax opens", "Off: straight to the last profile", st.askProfile) { set { it.copy(askProfile = !it.askProfile) } }
                 }
+                item {
+                    ToggleRow(
+                        "Phone and TV together",
+                        if (com.finmax.ui.Device.touch) "Drive finmax on your TV from here, and move films between the two" else "Your phone can drive finmax here, and move films between the two. Same profile only",
+                        st.together,
+                    ) { set { it.copy(together = !it.together) } }
+                }
+                val user = session?.user?.userId
+                if (user != null) {
+                    item {
+                        val soFar by androidx.compose.runtime.produceState<String?>(null, user, cleared) { value = app.viewing.summary(user) }
+                        ToggleRow("Count what you watch", "For a look back at your year. Stays on this device" + (soFar?.let { ". So far: $it" } ?: ""), st.viewingCount) {
+                            set { it.copy(viewingCount = !it.viewingCount) }
+                        }
+                    }
+                    item {
+                        var sure by remember { mutableStateOf(false) }
+                        ActionRow(if (sure) "Press again to clear" else "Clear the count", if (sure) "It can't be brought back" else "Your profile's list on this device", Ic.Delete, Modifier.onFocusChanged { if (!it.hasFocus && !com.finmax.ui.Device.touch) sure = false }) {
+                            if (sure) { app.viewing.clear(user); cleared++ }
+                            sure = !sure
+                        }
+                    }
+                }
                 item { ActionRow("Go through the setup again", "The questions from the first start", Ic.Sliders) { set { it.copy(setupDone = false) } } }
             }
             Section.PLAYBACK -> {
@@ -328,6 +358,9 @@ private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.
                         },
                         st.playerEngine.label,
                     ) { set { it.copy(playerEngine = com.finmax.data.PlayerEngine.entries.after(it.playerEngine)) } }
+                }
+                if (com.finmax.ui.player.FloatingPlayer.supported(app)) item {
+                    ToggleRow("Small window", "Leave finmax while a film plays and it carries on over your other apps", st.floatingPlayer) { set { it.copy(floatingPlayer = !it.floatingPlayer) } }
                 }
                 item { ToggleRow("Play the next episode automatically", null, st.autoplayNext) { set { it.copy(autoplayNext = !it.autoplayNext) } } }
                 if (st.autoplayNext) item {
@@ -378,10 +411,10 @@ private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.
                 }
             }
             Section.HOME -> {
-                if (com.finmax.ui.Device.bottomTabs) item {
-                    ChoiceRow("Tab bar", st.tabBar.about, st.tabBar.label, f) { set { it.copy(tabBar = com.finmax.data.TabBar.entries.after(it.tabBar)) } }
+                item {
+                    ChoiceRow("Tab bar", tabBarHere(st).about, tabBarHere(st).label, f) { set { it.copy(tabBar = com.finmax.data.tabBars.after(it.tabBar)) } }
                 }
-                if (!com.finmax.ui.Device.touch) item { ChoiceRow("Featured title text", "Where the big title sits at the top of Home", if (st.heroRight) "Right" else "Left", f) { set { it.copy(heroRight = !it.heroRight) } } }
+                if (!com.finmax.ui.Device.touch) item { ChoiceRow("Featured title text", "Where the big title sits at the top of Home", if (st.heroRight) "Right" else "Left") { set { it.copy(heroRight = !it.heroRight) } } }
                 item {
                     ToggleRow("Next Up inside Continue Watching", "One row: what you're halfway through, then the next episode of your shows", st.homeMerge) {
                         set { it.copy(homeMerge = !it.homeMerge) }
@@ -503,6 +536,9 @@ private fun iconFor(title: String): ImageVector? = when {
     title == "Streaming quality" -> Ic.Gauge
     title.startsWith("Match the film") -> Ic.Monitor
     title == "Player" -> Ic.Clapperboard
+    title == "Small window" -> Ic.Float
+    title.startsWith("Count what") -> Ic.Chart
+    title.startsWith("Clear the count") || title.startsWith("Press again") -> Ic.Delete
     title.startsWith("Play the next") -> Ic.SkipNext
     title.endsWith("countdown") -> Ic.Timer
     title.startsWith("Intros") -> Ic.FastForward
@@ -516,7 +552,8 @@ private fun iconFor(title: String): ImageVector? = when {
     title == "Timing step" -> Ic.TimerReset
     title.startsWith("Featured") -> Ic.PanelRight
     title.startsWith("Next Up inside") -> Ic.Merge
-    title == "Tab bar" -> Ic.PanelBottom
+    title == "Phone and TV together" -> Ic.Remote
+    title == "Tab bar" -> if (com.finmax.ui.Device.bottomTabs) Ic.PanelBottom else Ic.PanelTop
     title == "Background video" -> Ic.Video
     title == "Video sound" -> Ic.Volume
     title == "Start after" -> Ic.Clock
@@ -790,6 +827,14 @@ private fun HolyArrsSettings(first: Modifier) {
                     com.finmax.ui.discover.SeerrRequests.status.clear() // the two services count differently
                 }
             }
+            Box {
+                ToggleRow(
+                    "Tell me when requests arrive", if (com.finmax.ui.Device.touch) "A message here, and a notification when finmax is closed" else "A message on screen, never over a film", st.tellArrivals,
+                ) {
+                    app.settings.update { it.copy(tellArrivals = !it.tellArrivals) }
+                    app.arrivals.asked()
+                }
+            }
             if (me?.canManageLibrary == true) Box {
                 ToggleRow("Offer to delete what you've finished", "After a movie, a season or a show ends. It always asks first", st.offerCleanup) {
                     app.settings.update { it.copy(offerCleanup = !it.offerCleanup) }
@@ -886,6 +931,40 @@ private val FormWidth = 480.dp
 
 // ---- Updates ------------------------------------------------------------------------------------
 
+/** A new version is waiting: the same dot as on the Settings icon. */
+@Composable
+private fun UpdateDot(modifier: Modifier = Modifier, onFocused: Boolean = false) =
+    Box(modifier.size(9.dp).background(if (onFocused) Fm.Amethyst else Fm.Accent, androidx.compose.foundation.shape.CircleShape))
+
+/** What's new, as written on GitHub, with its headings, bullets and bold shown as such. */
+@Composable
+private fun ReleaseNotes(notes: String) {
+    val blocks = remember(notes) { com.finmax.data.Markdown.parse(notes) }
+    if (blocks.isEmpty()) return
+    // With a remote the notes take the focus themselves, and Up and Down read through them until their end.
+    val box = if (com.finmax.ui.Device.touch) Modifier else Modifier.heightIn(max = 300.dp).then(Modifier.readByRemote(rememberScrollState()))
+    Column(box.padding(start = RowTextStart, end = 24.dp, top = 4.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        blocks.forEach { b ->
+            val text = androidx.compose.ui.text.buildAnnotatedString {
+                b.spans.forEach { s ->
+                    if (s.bold) pushStyle(androidx.compose.ui.text.SpanStyle(color = Fm.Text, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                    append(s.text)
+                    if (s.bold) pop()
+                }
+            }
+            when (b.kind) {
+                com.finmax.data.NoteBlock.Kind.HEADING -> Text(text, style = MaterialTheme.typography.titleSmall, color = Fm.Text, modifier = Modifier.padding(top = 10.dp))
+                com.finmax.data.NoteBlock.Kind.BULLET -> Row {
+                    Text("•", style = MaterialTheme.typography.bodyMedium, color = Fm.Accent, modifier = Modifier.width(16.dp))
+                    Text(text, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim)
+                }
+                com.finmax.data.NoteBlock.Kind.TEXT -> Text(text, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim)
+                com.finmax.data.NoteBlock.Kind.CODE -> Text(text, style = MaterialTheme.typography.bodySmall, color = Fm.Text)
+            }
+        }
+    }
+}
+
 @Composable
 private fun UpdateRows(first: Modifier) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -899,18 +978,20 @@ private fun UpdateRows(first: Modifier) {
             return@Column
         }
         if (rel != null) {
-            ActionRow(
+            SettingRow(
                 if (progress != null) "Downloading… ${((progress ?: 0f) * 100).toInt()}%" else "Install finmax ${rel.versionName}",
-                rel.notes.ifBlank { "A new version is ready" }, Ic.Download, first,
-            ) {
-                if (progress != null) return@ActionRow
+                "A new version is ready. You have ${BuildConfig.VERSION_NAME}.", first,
+                trailing = { focused -> UpdateDot(onFocused = focused) },
+                onClick = {
+                if (progress != null) return@SettingRow
                 progress = 0f
                 scope.launch {
                     runCatching { Updater.install(context, rel) { p -> progress = p } }
                         .onFailure { status = "Failed: ${friendlyError(it)}" }
                     progress = null
                 }
-            }
+                },
+            )
         }
         ActionRow("Check for updates", status ?: "You have ${BuildConfig.VERSION_NAME}", Ic.Refresh, if (rel == null) first else Modifier) {
             status = "Checking…"
@@ -921,5 +1002,6 @@ private fun UpdateRows(first: Modifier) {
                 )
             }
         }
+        rel?.let { ReleaseNotes(it.notes) }
     }
 }

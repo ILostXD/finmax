@@ -145,14 +145,15 @@ fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, kind: Probl
                 is Step.Confirm -> {
                     PanelText(s.with.name)
                     Text(s.with.facts(), style = MaterialTheme.typography.titleMedium, color = Fm.Accent, modifier = Modifier.padding(horizontal = 14.dp))
-                    PanelText("HolyArrs downloads it and swaps it in when it's ready. Until then this copy stays, and its release won't be picked again. Subtitle files saved next to it may not carry over.", dim = true)
-                    PopoverItem("Keep this copy", ::back, wide.focusRequester(first), icon = Ic.Check)
+                    PanelText("HolyArrs downloads it and swaps it in when it's ready. Until then the old copy stays, and its release won't be picked again. Subtitle files saved next to it may not carry over.", dim = true)
                     PopoverItem("Replace", {
                         run("Asking HolyArrs…") {
-                            holyArrs.badCopy.replace(s.from.copy, s.from.found, s.with)
-                            Step.Done("HolyArrs is getting the new copy. This one stays until then.")
+                            holyArrs.replace(item, s.from.copy, s.from.found, s.with)
+                            FinmaxApp.instance.arrivals.asked()
+                            Step.Done("HolyArrs is getting the new copy. The old one stays until then. You can follow it under Requests, at the top of finmax.")
                         }
-                    }, wide, icon = Ic.Download)
+                    }, wide.focusRequester(first), icon = Ic.Download)
+                    PopoverItem("Keep the old copy", ::back, wide)
                 }
                 is Step.Done -> {
                     PanelText(s.text)
@@ -163,7 +164,7 @@ fun ReportPanel(item: BaseItemDto, path: String?, positionMs: Long?, kind: Probl
     }
 }
 
-private const val SEARCHING = "Looking for other copies. This can take a minute or two."
+private const val SEARCHING = "Looking for other copies. This can take a minute or two. Nothing is requested until you pick one."
 
 @Composable
 internal fun PanelText(text: String, dim: Boolean = false) =

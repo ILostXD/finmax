@@ -63,7 +63,7 @@ class SeerrClient(private val http: OkHttpClient, private val settings: Settings
         fun str(k: String) = o.optString(k).takeIf { it.isNotBlank() && it != "null" }
         return SeerrPersonInfo(
             o.optString("name"), str("birthday"), str("deathday"), str("placeOfBirth"), str("biography"),
-            str("profilePath")?.takeIf { it.startsWith("/") }?.let { "${TMDB_IMG}h632$it" },
+            str("profilePath")?.takeIf { it.startsWith("/") }?.let { "${TMDB_IMG}h632$it" }, str("knownForDepartment"),
         )
     }
 
@@ -73,7 +73,7 @@ class SeerrClient(private val http: OkHttpClient, private val settings: Settings
         return (0 until arr.length()).map { arr.getJSONObject(it) }
             // Real roles first: talk-show guest spots ("Self", "Herself") are popular but say little about an actor.
             .sortedWith(
-                compareBy<JSONObject> { Regex("^(self|herself|himself)\\b", RegexOption.IGNORE_CASE).containsMatchIn(it.optString("character")) }
+                compareBy<JSONObject> { playsSelf(it.optString("character")) }
                     .thenByDescending { it.optDouble("popularity").takeIf { p -> !p.isNaN() } ?: 0.0 },
             )
             .mapNotNull { parse(it) }.distinctBy { it.key }
@@ -129,6 +129,8 @@ class SeerrClient(private val http: OkHttpClient, private val settings: Settings
             certification = cert?.takeIf { it.isNotBlank() },
             mediaId = info?.optInt("id")?.takeIf { it > 0 },
             requestId = list(info?.optJSONArray("requests")).maxByOrNull { it.optInt("id") }?.optInt("id")?.takeIf { it > 0 },
+            overview = o.optString("overview").takeIf { it.isNotBlank() },
+            rating = o.optDouble("voteAverage").takeIf { !it.isNaN() && it > 0 },
         )
     }
 
@@ -175,6 +177,7 @@ class SeerrClient(private val http: OkHttpClient, private val settings: Settings
             backdropPath = o.optString("backdropPath").takeIf { it.startsWith("/") },
             status = info?.optInt("status", 1) ?: 1,
             jellyfinId = info?.optString("jellyfinMediaId")?.takeIf { it.isNotBlank() && it != "null" },
+            role = o.optString("character").takeIf { it.isNotBlank() && it != "null" },
         )
     }
 }

@@ -26,7 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.finmax.data.MediaRepository
-import com.finmax.ui.components.FocusSwap
+import com.finmax.ui.components.SlowSwap
 import com.finmax.ui.components.glideSpring
 import com.finmax.ui.components.popSpring
 import kotlinx.coroutines.delay
@@ -134,7 +134,7 @@ fun ProfilesScreen(starting: Boolean = false) {
                         .padding(top = com.finmax.ui.Device.top + 64.dp).navigationBarsPadding().padding(horizontal = Fm.SafeH).padding(bottom = if (stacked) 36.dp else 16.dp),
                     horizontalAlignment = if (stacked) Alignment.CenterHorizontally else Alignment.Start,
                 ) {
-                    if (stacked) FocusSwap(art, Modifier.padding(bottom = 40.dp).fillMaxWidth(), key = { it?.item?.id }) { ArtTitle(it, Alignment.CenterHorizontally) }
+                    if (stacked) SlowSwap(art, Modifier.padding(bottom = 40.dp).fillMaxWidth(), key = { it?.item?.id }) { ArtTitle(it, Alignment.CenterHorizontally) }
                     Text("Who's watching?", style = MaterialTheme.typography.titleMedium, color = Fm.TextDim, modifier = Modifier.padding(bottom = 18.dp))
                     FlowRow(
                         Modifier.widthIn(max = 340.dp), maxItemsInEachRow = 3,
@@ -183,7 +183,7 @@ fun ProfilesScreen(starting: Boolean = false) {
             if (!stacked && art != null) Box(Modifier.align(Alignment.BottomEnd).size(620.dp, 300.dp).drawBehind {
                 drawRect(Brush.radialGradient(listOf(Fm.Bg.copy(alpha = 0.7f), Color.Transparent), center = Offset(size.width * 0.8f, size.height), radius = size.height))
             })
-            if (!stacked) FocusSwap(art, Modifier.align(Alignment.BottomEnd).padding(end = Fm.SafeH, bottom = 34.dp).width(400.dp), key = { it?.item?.id }) { ArtTitle(it, Alignment.End) }
+            if (!stacked) SlowSwap(art, Modifier.align(Alignment.BottomEnd).padding(end = Fm.SafeH, bottom = 34.dp).width(400.dp), key = { it?.item?.id }) { ArtTitle(it, Alignment.End) }
         }
 
         editing?.let { u ->

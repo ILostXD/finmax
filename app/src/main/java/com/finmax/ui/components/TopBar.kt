@@ -1,5 +1,22 @@
 package com.finmax.ui.components
 
+import com.finmax.data.TabBar
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,8 +90,8 @@ fun TopBar(current: Route.Tab, modifier: Modifier = Modifier) {
     if (Device.bottomTabs) {
         // The tabs are at the bottom edge (TouchFrame): only the wordmark and the round actions stay up here.
         Row(
-            modifier.fillMaxWidth().padding(start = Fm.SafeH, end = Fm.SafeH - 4.dp, top = Device.top + 8.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+            modifier.fillMaxWidth().padding(start = Fm.SafeH, end = Fm.SafeH, top = Device.top + 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Wordmark(20.dp)
             Spacer(Modifier.weight(1f))
@@ -82,13 +99,23 @@ fun TopBar(current: Route.Tab, modifier: Modifier = Modifier) {
         }
         return
     }
+    val style = com.finmax.data.tabBarHere(FinmaxApp.instance.settings.state.collectAsState().value)
+    if (Device.touch) {
+        // A phone held sideways has no room to centre the tabs on the screen: they sit in the middle of what is left.
+        Row(modifier.fillMaxWidth().solidBar(style).padding(start = Fm.SafeH, end = Fm.SafeH, top = Device.top + 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Wordmark(20.dp)
+            Row(Modifier.weight(1f), Arrangement.Center, Alignment.CenterVertically) {
+                Tabs(current, nav, style == TabBar.PILL)
+            }
+            BarActions(current, nav)
+        }
+        return
+    }
     // Top padding puts the wordmark's centre where the details page has it.
-    Box(modifier.fillMaxWidth().padding(start = Fm.SafeH, end = Fm.SafeH, top = if (Device.touch) Device.top + 8.dp else TopBarTop, bottom = 6.dp)) {
+    Box(modifier.fillMaxWidth().padding(start = Fm.SafeH, end = Fm.SafeH, top = TopBarTop, bottom = 6.dp)) {
         Wordmark(20.dp, Modifier.align(Alignment.CenterStart).offset(y = -LogoLift))
         Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically) {
-            tabs.forEach { (route, label) ->
-                TabItem(label, selected = current == route) { nav.tab(route) }
-            }
+            Tabs(current, nav, style == TabBar.PILL)
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
             BarActions(current, nav)
@@ -96,10 +123,66 @@ fun TopBar(current: Route.Tab, modifier: Modifier = Modifier) {
     }
 }
 
+private fun Modifier.solidBar(style: TabBar) = if (style != TabBar.SOLID) this else drawBehind {
+    drawRect(Fm.Bg)
+    drawRect(Fm.Mist.copy(alpha = 0.12f), Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
+}
+
+/** Which tab the pill's capsule lies on, between two while it glides. Shared: every page draws its own bar, in the same place. */
+private val capsule = Animatable(0f)
+
+/** The page tabs; as a [pill] on a glass capsule of their own, with a lighter one gliding to the open tab. */
+@Composable
+private fun Tabs(current: Route.Tab, nav: com.finmax.ui.Navigator, pill: Boolean) {
+    val spots = remember { mutableStateMapOf<Int, Rect>() }
+    val open = tabs.indexOfFirst { it.first == nav.openTab }
+    if (pill) LaunchedEffect(open) { if (open >= 0) capsule.animateTo(open.toFloat(), spring(dampingRatio = 0.86f, stiffness = 420f)) }
+    Row(
+        if (!pill) Modifier else Modifier.drawBehind {
+            // Drawn around the tabs, so it takes no room of its own.
+            val edge = (if (Device.touch) 5.dp else 3.dp).toPx()
+            val at = Offset(-edge, -edge)
+            val all = Size(size.width + 2 * edge, size.height + 2 * edge)
+            val round = CornerRadius(all.height / 2)
+            drawRoundRect(Fm.Surface.copy(alpha = 0.82f), at, all, round)
+            drawRoundRect(Color.White.copy(alpha = 0.07f), at, all, round)
+            drawRoundRect(
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f)), at.y, at.y + all.height),
+                at, all, round, style = Stroke(1.dp.toPx()),
+            )
+            val from = spots[capsule.value.toInt().coerceIn(0, tabs.lastIndex)]
+            val to = spots[(capsule.value.toInt() + 1).coerceIn(0, tabs.lastIndex)]
+            // Search and Settings aren't tabs: no capsule there.
+            if (from != null && to != null && tabs.any { it.first == current }) {
+                val spot = lerp(from, to, capsule.value - capsule.value.toInt())
+                drawRoundRect(Color.White.copy(alpha = 0.15f), spot.topLeft, spot.size, CornerRadius(spot.height / 2))
+            }
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        tabs.forEachIndexed { i, (route, label) ->
+            TabItem(label, selected = current == route, if (pill) Modifier.onGloballyPositioned { spots[i] = it.boundsInParent() } else Modifier, marker = !pill) { nav.tab(route) }
+        }
+    }
+}
+
 @Composable
 private fun BarActions(current: Route.Tab, nav: com.finmax.ui.Navigator) {
+    val gap = if (!Device.touch) 10.dp else if (Device.width < 390.dp) 4.dp else 8.dp
+    if (Device.touch && com.finmax.FinmaxApp.instance.run { settings.current.together && (link.tvs.isNotEmpty() || tvPower.paired.isNotEmpty()) }) {
+        IconButton(Ic.Remote, "TV remote", { nav.push(Route.Remote) }, size = TabHeight)
+        Spacer(Modifier.width(gap))
+    }
+    val arrivals = com.finmax.FinmaxApp.instance.arrivals
+    if (arrivals.onTheWay.isNotEmpty() || arrivals.recent.isNotEmpty()) {
+        Box {
+            IconButton(Ic.Download, "Requests", { nav.push(Route.Requests) }, size = TabHeight)
+            if (arrivals.onTheWay.any { it.moving }) Box(Modifier.align(Alignment.TopEnd).size(9.dp).background(Fm.Accent, CircleShape))
+        }
+        Spacer(Modifier.width(gap))
+    }
     IconButton(Ic.Search, "Search", { nav.tab(Route.Search) }, active = current == Route.Search, size = TabHeight)
-    Spacer(Modifier.width(10.dp))
+    Spacer(Modifier.width(gap))
     Box {
         IconButton(Ic.Settings, "Settings", { nav.tab(Route.Settings) }, active = current == Route.Settings, size = TabHeight)
         // An app update is waiting (Settings → About & updates).
@@ -107,12 +190,14 @@ private fun BarActions(current: Route.Tab, nav: com.finmax.ui.Navigator) {
             Box(Modifier.align(Alignment.TopEnd).size(9.dp).background(Fm.Accent, CircleShape))
         }
     }
-    Spacer(Modifier.width(10.dp))
+    Spacer(Modifier.width(gap))
     Avatar { nav.push(Route.Profiles) }
 }
 
 @Composable
-internal fun TabItem(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun TabItem(label: String, selected: Boolean, modifier: Modifier = Modifier, /** The line under the open tab. */ marker: Boolean = true, onClick: () -> Unit) {
+    // In the TV's pill the tabs are smaller: across the room the capsule around them looks bigger than it is.
+    val small = !marker && !Device.touch
     Surface(
         onClick = onClick,
         shape = ClickableSurfaceDefaults.shape(ButtonShape),
@@ -130,11 +215,11 @@ internal fun TabItem(label: String, selected: Boolean, modifier: Modifier = Modi
         // The selected marker is drawn over the bottom padding, so it never shifts the label off centre.
         Box(contentAlignment = Alignment.Center) {
             Text(
-                label, style = MaterialTheme.typography.titleSmall,
+                label, style = if (small) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleSmall,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                modifier = Modifier.height(TabHeight).wrapContentHeight().padding(horizontal = 16.dp),
+                modifier = Modifier.height(if (small) 28.dp else TabHeight).wrapContentHeight().padding(horizontal = if (small) 13.dp else 16.dp),
             )
-            if (selected) {
+            if (selected && marker) {
                 Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(width = 14.dp, height = 2.dp).background(Fm.Accent, CircleShape))
             }
         }

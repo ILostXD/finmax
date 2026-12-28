@@ -18,8 +18,6 @@ import com.finmax.holyarrs.SubtitleFile
 import com.finmax.holyarrs.WatchedEpisode
 import com.finmax.holyarrs.WatchedVideo
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -33,6 +31,13 @@ class HolyArrs(http: OkHttpClient, private val settings: SettingsStore, secure: 
     // A redirect to another address would carry the sign-in along.
     private val http = http.newBuilder().followRedirects(false).build()
 
+    // One sign-in per finmax profile: nobody asks for or deletes titles as someone else.
+    private val secrets = object : SecretPort {
+        private fun key(name: String) = "$name/${(sessions.session.value?.user ?: sessions.lastUser)?.userId.orEmpty()}"
+        override fun get(name: String) = secure.get(key(name))
+        override fun put(name: String, value: String?) = secure.put(key(name), value)
+    }
+
     val client = HolyArrsClient(
         HttpPort { call ->
             withContext(Dispatchers.IO) {
@@ -43,17 +48,18 @@ class HolyArrs(http: OkHttpClient, private val settings: SettingsStore, secure: 
                 this@HolyArrs.http.newCall(req.build()).execute().use { HttpReply(it.code, it.body?.string().orEmpty(), it.headers("Set-Cookie")) }
             }
         },
-        // One sign-in per finmax profile: nobody asks for or deletes titles as someone else.
-        object : SecretPort {
-            private fun key(name: String) = "$name/${sessions.session.value?.user?.userId.orEmpty()}"
-            override fun get(name: String) = secure.get(key(name))
-            override fun put(name: String, value: String?) = secure.put(key(name), value)
-        },
+        secrets,
     ) { settings.current.holyArrsUrl }
 
-    val discover = HolyArrsDiscover(client, { settings.current.discoverHolyArrs }, ::library)
+    val discover = HolyArrsDiscover(client, { settings.current.discoverHolyArrs }, { repo().tmdbIds() })
 
     private val cleanup = HolyArrsCleanup(client)
+
+    /** What this person asked for and still waits for. */
+    val arrivals = com.finmax.holyarrs.HolyArrsArrivals(client, secrets, System::currentTimeMillis)
+
+    /** Something came or went: the library is asked again. */
+    fun forgetLibrary() = repo().forgetTmdbIds()
 
     /** Offers waiting to be shown, once the player is closed. */
     val offers = mutableStateListOf<CleanupOffer>()
@@ -83,9 +89,9 @@ class HolyArrs(http: OkHttpClient, private val settings: SettingsStore, secure: 
     }
 
     /** Returns what [restore] needs to undo it. */
-    suspend fun delete(offer: CleanupOffer): List<Int> = cleanup.delete(offer).also { lock.withLock { known = null } }
+    suspend fun delete(offer: CleanupOffer): List<Int> = cleanup.delete(offer).also { repo().forgetTmdbIds() }
 
-    suspend fun restore(ids: List<Int>) { cleanup.restore(ids); lock.withLock { known = null } }
+    suspend fun restore(ids: List<Int>) { cleanup.restore(ids); repo().forgetTmdbIds() }
 
     val subtitles = HolyArrsSubtitles(client)
 
@@ -108,6 +114,24 @@ class HolyArrs(http: OkHttpClient, private val settings: SettingsStore, secure: 
 
     val badCopy = HolyArrsBadCopy(client)
 
+    /** [with] takes the place of [copy], the file of [item]; its way here is followed from now on. */
+    suspend fun replace(item: BaseItemDto, copy: Copy, found: com.finmax.holyarrs.Replacements, with: com.finmax.holyarrs.Replacement) {
+        val episode = item.type == BaseItemKind.EPISODE
+        val title = if (episode) repo().item(item.seriesId ?: return) else item
+        val name = title.name.orEmpty() + if (episode) "  S${item.parentIndexNumber} E${item.indexNumber}" else ""
+        val key = title.tmdb()?.let { "${mediaTypeOf(title.type)}/$it" }
+        // Closing the panel meanwhile must not leave it sent but not followed.
+        withContext(kotlinx.coroutines.NonCancellable) {
+            try {
+                badCopy.replace(copy, found, with)
+            } catch (e: Exception) {
+                if (key != null) arrivals.refused(key, name, e.message)
+                throw e
+            }
+            if (key != null) arrivals.expect(copy, key, name, item.parentIndexNumber.takeIf { episode })
+        }
+    }
+
     /** Library work: needs the role, and a sign-in that is still good for it. */
     val canManage get() = client.hasSession && client.account?.canManageLibrary == true
 
@@ -118,19 +142,11 @@ class HolyArrs(http: OkHttpClient, private val settings: SettingsStore, secure: 
         return badCopy.find(movie, title.tmdb() ?: return null, item.parentIndexNumber.takeIf { !movie }, item.indexNumber.takeIf { item.type == BaseItemKind.EPISODE }, path)
     }
 
-    private fun BaseItemDto.tmdb() = providerIds?.entries?.firstOrNull { it.key.equals("Tmdb", true) }?.value?.toIntOrNull()
     private fun BaseItemDto.files() = mediaSources.orEmpty().map { MediaFile(it.path, it.size ?: 0) }
 
-    private val lock = Mutex()
-    private var known: Triple<MediaRepository, Long, Map<String, String>>? = null
-
-    /** "movie/603" / "tv/1399" (TMDB ids) → Jellyfin item id, for everything this profile can see. */
-    private suspend fun library(): Map<String, String> = lock.withLock {
-        val r = repo()
-        val now = System.currentTimeMillis()
-        known?.let { (of, at, map) -> if (of === r && now - at < 5 * 60_000) return@withLock map }
-        r.tmdbIds().also { known = Triple(r, now, it) }
-    }
 }
+
+/** The title's or person's number at TMDB, which Discover knows them by. */
+internal fun BaseItemDto.tmdb() = providerIds?.entries?.firstOrNull { it.key.equals("Tmdb", true) }?.value?.toIntOrNull()
 
 internal fun mediaTypeOf(kind: BaseItemKind) = if (kind == BaseItemKind.SERIES) "tv" else "movie"

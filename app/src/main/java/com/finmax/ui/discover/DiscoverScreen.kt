@@ -90,7 +90,6 @@ import com.finmax.ui.entryState
 import com.finmax.ui.home.BigTitle
 import com.finmax.ui.home.GenreTile
 import com.finmax.ui.home.HeroDots
-import com.finmax.ui.home.glideTo
 import com.finmax.ui.home.horizontalSlide
 import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.Job
@@ -120,8 +119,19 @@ internal class DiscoverRow(
     val items = mutableStateListOf<SeerrItem>()
     val list = LazyListState()
     private var page = 0
-    private var hasMore = true
+    private var hasMore by mutableStateOf(true)
     private var loading = false
+
+    /** The TV's row ends here with a "See all" card; by finger it goes on and its title opens the page. */
+    val shown: List<SeerrItem> get() = if (com.finmax.ui.Device.touch) items else items.take(ROW_LENGTH)
+    /** Everything in this row as a page, if there is more than the row shows. */
+    val seeAll: Route? get() = when {
+        genres.isNotEmpty() -> Route.SeerrGenres(title, genres).takeIf { com.finmax.ui.components.moreThanFits(genres.size, false) }
+        // Your requests come without a next page: a full row means there may be more.
+        key == "requests" && com.finmax.FinmaxApp.instance.run { settings.current.discoverHolyArrs && holyArrs.client.isSignedIn } -> Route.Requests
+        key == "requests" -> Route.SeerrRow(title, key).takeIf { items.size >= ROW_LENGTH }
+        else -> Route.SeerrRow(title, key).takeIf { hasMore || items.size > ROW_LENGTH }
+    }
 
     suspend fun more() {
         val l = load ?: return
@@ -137,6 +147,18 @@ internal class DiscoverRow(
     }
 }
 
+private const val ROW_LENGTH = 20
+
+/** What a row's key loads, a page at a time. */
+internal fun rowLoader(seerr: com.finmax.data.DiscoverSource, key: String): suspend (Int) -> SeerrPage = when (key) {
+    "trending" -> { p -> seerr.trending(p) }
+    "pmovies" -> { p -> seerr.popularMovies(p) }
+    "umovies" -> { p -> seerr.upcomingMovies(p) }
+    "pshows" -> { p -> seerr.popularShows(p) }
+    "ushows" -> { p -> seerr.upcomingShows(p) }
+    else -> { _ -> SeerrPage(seerr.requests(100), false) }
+}
+
 private class DiscoverState : ScreenState() {
     val seerr = FinmaxApp.instance.discover
     val rows = mutableStateListOf<DiscoverRow>()
@@ -150,7 +172,7 @@ private class DiscoverState : ScreenState() {
     var focusedGenre by mutableStateOf<SeerrGenre?>(null)
     var loading by mutableStateOf(true)
     var error by mutableStateOf<String?>(null)
-    val list = LazyListState()
+    val list = com.finmax.ui.components.rowsListState()
 
     val slide get() = hero.takeIf { it.isNotEmpty() }?.let { it[index.mod(it.size)] }
 
@@ -174,23 +196,23 @@ private class DiscoverState : ScreenState() {
         loading = true
         scope.launch {
             // The carousel first: trending titles with artwork.
-            val trending = DiscoverRow("trending", "Trending today", 1, { seerr.trending(it) })
+            val trending = DiscoverRow("trending", "Trending today", 1, rowLoader(seerr, "trending"))
             runCatching { seerr.version() }.onFailure { error = friendlyError(it) }
             trending.more()
             hero = trending.items.filter { it.backdropPath != null }.take(7)
             put(trending)
             loading = false
-            fun poster(key: String, title: String, order: Int, load: suspend (Int) -> SeerrPage) = launch {
-                put(DiscoverRow(key, title, order, load).apply { more() })
+            fun poster(key: String, title: String, order: Int) = launch {
+                put(DiscoverRow(key, title, order, rowLoader(seerr, key)).apply { more() })
             }
             launch {
                 val reqs = runCatching { seerr.requests() }.getOrDefault(emptyList())
                 put(DiscoverRow("requests", "Your requests", 99).apply { items += reqs })
             }
-            poster("pmovies", "Popular movies", 3) { seerr.popularMovies(it) }
-            poster("umovies", "Coming soon to cinemas", 4) { seerr.upcomingMovies(it) }
-            poster("pshows", "Popular shows", 5) { seerr.popularShows(it) }
-            poster("ushows", "Upcoming shows", 7) { seerr.upcomingShows(it) }
+            poster("pmovies", "Popular movies", 3)
+            poster("umovies", "Coming soon to cinemas", 4)
+            poster("pshows", "Popular shows", 5)
+            poster("ushows", "Upcoming shows", 7)
             launch { runCatching { seerr.genres("movie") }.onSuccess { put(DiscoverRow("mgenres", "Movies by genre", 2, genres = it)) } }
             launch { runCatching { seerr.genres("tv") }.onSuccess { put(DiscoverRow("tgenres", "Shows by genre", 6, genres = it)) } }
         }
@@ -242,30 +264,38 @@ fun DiscoverScreen() {
     val primaryReq = remember { FocusRequester() }
     val rowsReq = remember { FocusRequester() }
     var topBarFocused by remember { mutableStateOf(false) }
-    var held by remember { mutableStateOf(false) }
-    var glide by remember { mutableStateOf<Job?>(null) }
+    val glide = remember { com.finmax.ui.components.RowGlide(state.list) }
+    val stepped = remember { longArrayOf(0L) }
     val slide = state.slide
     val browsing = state.inRows || (slide == null && !state.loading)
 
-    LaunchedEffect(state.hero) {
-        val loader = SingletonImageLoader.get(context)
-        state.hero.forEach { h -> h.backdrop?.let { loader.enqueue(ImageRequest.Builder(context).data(it).build()) } }
-    }
     val dwell = remember { Animatable(0f) }
     val paused = state.inRows || topBarFocused || state.hero.size < 2
+    val art = com.finmax.ui.components.rememberHeroPicture(
+        slide?.backdrop,
+        remember(state.hero, state.index) { if (state.hero.size < 2) emptyList() else listOf(state.index + 1, state.index + 2, state.index - 1).mapNotNull { state.hero[it.mod(state.hero.size)].backdrop } },
+    )
     LaunchedEffect(state.index, paused) {
         dwell.snapTo(0f)
         if (paused) return@LaunchedEffect
         dwell.animateTo(1f, tween(AUTO_ADVANCE_MS, easing = LinearEasing))
         state.step(1)
     }
-    fun focusSoon(req: FocusRequester) = scope.launch {
-        repeat(15) {
-            delay(30)
-            if (runCatching { req.requestFocus() }.getOrDefault(false)) return@launch
+    val rowsHold = remember { booleanArrayOf(false) }
+    val aiming = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    /** Only the last one counts, and not once the rows have the focus: a late one would pull it back from where quick presses went. */
+    fun focusSoon(req: FocusRequester) {
+        aiming[0]?.cancel()
+        aiming[0] = scope.launch {
+            repeat(15) {
+                androidx.compose.runtime.withFrameNanos { }
+                if (req === rowsReq && rowsHold[0] || runCatching { req.requestFocus() }.getOrDefault(false)) return@launch
+                delay(20)
+            }
         }
     }
     fun enterRows() {
+        if (rowsHold[0]) return
         if (state.rows.isEmpty()) return
         state.inRows = true
         state.focusedRow = 0
@@ -281,33 +311,20 @@ fun DiscoverScreen() {
     }
     BackHandler(enabled = state.inRows && slide != null) { backToHero() }
 
-    val rowsIn by animateFloatAsState(if (browsing) 1f else 0f, tween(380, easing = FastOutSlowInEasing), label = "rows")
+    val rowsIn by animateFloatAsState(if (browsing) 1f else 0f, androidx.compose.animation.core.spring(1f, 300f, 0.002f), label = "rows")
 
     Box(Modifier.fillMaxSize().background(Fm.Bg)) {
         // ---- Art: the carousel's slide, then the focused title once in the rows ----
         if (!browsing && slide != null) {
-            AnimatedContent(slide, contentKey = { it.key }, transitionSpec = { horizontalSlide(state.direction) }, label = "art") { item ->
-                GlassBackdrop(
-                    item.backdrop, soft = item.backdropSmall, blur = 64.dp, reach = 0.12f,
-                    modifier = if (heroRight) Modifier.graphicsLayer { scaleX = -1f } else Modifier,
-                )
-            }
+            com.finmax.ui.components.HeroArt(art, mirrored = heroRight, direction = state.direction)
         } else {
-            val genre = state.focusedGenre
-            val artKey = genre?.let { "genre/${it.mediaType}/${it.id}" } ?: state.focused?.key
-            Crossfade(artKey, animationSpec = tween(300), label = "rowsArt") { k ->
-                val item = state.focused?.takeIf { it.key == k }
-                val genreArt = genre?.takeIf { "genre/${it.mediaType}/${it.id}" == k }?.backdrop
-                // Glass under the info on the left and under the rows, the art left sharp only top right.
-                // Nothing to show yet: plain black like Home (GlassBackdrop's fallback is the brand gradient, which flashed).
-                val art = genreArt ?: item?.backdropMedium
-                if (art != null) GlassBackdrop(art, soft = genreArt ?: item?.backdropSmall, dim = 0.2f, blur = 64.dp, reach = 0.12f, bottomFade = 0.36f..0.56f)
-            }
+            RowsArt(state)
         }
 
         TopBar(Route.Discover, Modifier.onFocusChanged { topBarFocused = it.hasFocus })
 
         // ---- Hero ----
+        if (slide == null && state.loading) com.finmax.ui.home.HeroPlaceholder(heroRight, Modifier.align(if (heroRight) Alignment.TopEnd else Alignment.TopStart))
         if (slide != null) Column(
             (if (heroRight) Modifier.align(Alignment.TopEnd).padding(end = Fm.SafeH, top = 68.dp) else Modifier.padding(start = Fm.SafeH, top = 68.dp))
                 .width(580.dp)
@@ -315,7 +332,7 @@ fun DiscoverScreen() {
             horizontalAlignment = if (heroRight) Alignment.End else Alignment.Start,
         ) {
             AnimatedContent(
-                slide, contentKey = { it.key }, transitionSpec = { horizontalSlide(state.direction, delayMs = 90) },
+                slide, contentKey = { it.key }, transitionSpec = { horizontalSlide(state.direction, delayMs = 40) },
                 label = "hero", modifier = Modifier.height(322.dp),
             ) { item -> HeroInfo(item, heroRight) }
             Spacer(Modifier.height(12.dp))
@@ -327,7 +344,7 @@ fun DiscoverScreen() {
         }
 
         // ---- What the focused card is, above the rows ----
-        if (browsing) RowsHeader(state.focused, state.focusedGenre, Modifier.padding(start = Fm.SafeH, top = 70.dp).graphicsLayer { alpha = rowsIn })
+        if (browsing) RowsHeader(state, Modifier.padding(start = Fm.SafeH, top = 70.dp).graphicsLayer { alpha = rowsIn })
 
         // ---- Rows ----
         CompositionLocalProvider(LocalBringIntoViewSpec provides NoAutoScroll) {
@@ -337,15 +354,15 @@ fun DiscoverScreen() {
                 modifier = Modifier.fillMaxSize().padding(top = RowsTop)
                     .graphicsLayer { alpha = rowsIn; translationY = (1f - rowsIn) * size.height }
                     .focusRequester(rowsReq)
-                    .onFocusChanged { if (it.hasFocus) state.inRows = true }
+                    .onFocusChanged { rowsHold[0] = it.hasFocus; if (it.hasFocus) state.inRows = true }
                     .onPreviewKeyEvent { e ->
                         val k = e.nativeKeyEvent
                         val vertical = k.keyCode == KeyEvent.KEYCODE_DPAD_UP || k.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
-                        if (vertical && k.action == KeyEvent.ACTION_DOWN) held = k.repeatCount > 0
                         val up = k.keyCode == KeyEvent.KEYCODE_DPAD_UP && k.action == KeyEvent.ACTION_DOWN
                         val down = k.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && k.action == KeyEvent.ACTION_DOWN
                         when {
-                            vertical && k.action == KeyEvent.ACTION_DOWN && k.repeatCount > 0 && glide?.isActive == true -> true
+                            vertical && k.action == KeyEvent.ACTION_DOWN && k.repeatCount > 0 &&
+                                (k.eventTime - stepped[0] < com.finmax.ui.components.HeldRowMs || kotlin.math.abs(state.focusedRow - state.list.firstVisibleItemIndex) > 1) -> true
                             down && state.focusedRow == state.rows.lastIndex -> true
                             // Holding Up stops at the first row; a fresh press goes back to the carousel.
                             up && state.focusedRow == 0 && k.repeatCount > 0 -> true
@@ -365,7 +382,8 @@ fun DiscoverScreen() {
                             if (item != null) state.focused = item
                             if (state.focusedRow != i || state.list.firstVisibleItemIndex != i) {
                                 state.focusedRow = i
-                                glide = scope.launch { state.list.glideTo(i, held) }
+                                stepped[0] = android.os.SystemClock.uptimeMillis()
+                                scope.launch { glide.to(i) }
                             }
                         }
                     }
@@ -382,7 +400,7 @@ private fun TouchDiscover(state: DiscoverState, nav: Navigator) {
         com.finmax.ui.components.HeroSlide(
             key = item.key, art = item.backdrop, overline = listOf("Trending", if (item.isMovie) "Movie" else "Series").joinToString("  ·  "),
             title = item.title, logo = null, facts = listOfNotNull(item.year, item.rating?.let { "★ %.1f".format(it) }),
-            badge = seerrStatusLabel(SeerrRequests.of(item)), overview = item.overview,
+            badge = requestLabel(SeerrRequests.of(item), item.key), overview = item.overview,
         ) {
             val status = SeerrRequests.of(item)
             if (status >= 5 && item.jellyfinId != null) com.finmax.ui.components.PlayButton("Watch now", { nav.openSeerr(item) })
@@ -390,14 +408,14 @@ private fun TouchDiscover(state: DiscoverState, nav: Navigator) {
             GhostButton("More info", { nav.push(Route.SeerrTitle(item)) })
         }
     }
-    com.finmax.ui.components.TouchBrowse(Route.Discover, state.list, slides) {
+    com.finmax.ui.components.TouchBrowse(Route.Discover, state.list, slides, state.loading) {
         state.error?.takeIf { slides.isEmpty() }?.let { e ->
             item { MessagePanel("${state.seerr.label} isn't answering", e, actionLabel = "Try again", onAction = { state.refresh() }) }
         }
         if (state.loading && state.rows.isEmpty()) items(2) { SkeletonRow(CardStyle.POSTER, 7) }
         itemsIndexed(state.rows, key = { _, r -> r.key }) { _, row ->
             Column {
-                SectionTitle(row.title)
+                SectionTitle(row.title, onOpen = row.seeAll?.let { { nav.push(it) } })
                 DiscoverRowContent(row, nav) { _, _ -> }
                 // By finger nothing takes focus: load more as the row's end comes into view.
                 val nearEnd by remember(row) { derivedStateOf { (row.list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= row.items.size - 6 } }
@@ -410,9 +428,6 @@ private fun TouchDiscover(state: DiscoverState, nav: Navigator) {
 @OptIn(ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun DiscoverRowContent(row: DiscoverRow, nav: Navigator, onFocused: (SeerrItem?, SeerrGenre?) -> Unit) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val loader = remember { SingletonImageLoader.get(context) }
     // The list above turns automatic scrolling off; this row still has to follow focus sideways.
     CompositionLocalProvider(LocalBringIntoViewSpec provides com.finmax.ui.components.rememberEdgeScroll()) {
     LazyRow(
@@ -427,19 +442,21 @@ private fun DiscoverRowContent(row: DiscoverRow, nav: Navigator, onFocused: (See
                     modifier = Modifier.focusMemory("${row.key}/${g.id}"))
             }
         } else {
-            itemsIndexed(row.items, key = { _, it -> it.key }) { i, item ->
+            itemsIndexed(row.shown, key = { _, it -> it.key }) { i, item ->
                 SeerrCard(
                     item,
                     Modifier.width(com.finmax.ui.components.posterWidth(128.dp)).aspectRatio(2f / 3f).focusMemory("${row.key}/${item.key}"),
-                    onFocus = {
-                        onFocused(item, null)
-                        // Fetch the neighbours' art now, so the background is ready when focus gets there.
-                        for (j in i - 1..i + 3) row.items.getOrNull(j)?.let { n ->
-                            listOfNotNull(n.backdropMedium, n.backdropSmall).forEach { loader.enqueue(ImageRequest.Builder(context).data(it).build()) }
-                        }
-                        if (i >= row.items.size - 6) scope.launch { row.more() }
-                    },
+                    onFocus = { onFocused(item, null) },
+                    onHold = row.seeAll?.let { all -> { nav.menu = com.finmax.ui.components.CardMenu(seerr = item, seeAll = all) } },
                 ) { nav.openSeerr(item) }
+            }
+        }
+        if (!com.finmax.ui.Device.touch) row.seeAll?.let { all ->
+            item(key = "all") {
+                val size = if (row.genres.isNotEmpty()) Modifier.size(156.dp, 86.dp) else Modifier.width(128.dp).aspectRatio(2f / 3f)
+                com.finmax.ui.components.SeeAllCard({ nav.push(all) }, Modifier.focusMemory("${row.key}/all").then(size).onFocusChanged {
+                    if (it.isFocused) onFocused(row.shown.lastOrNull(), row.genres.lastOrNull())
+                })
             }
         }
     }
@@ -452,14 +469,21 @@ private fun HeroActions(item: SeerrItem, nav: Navigator, primaryReq: FocusReques
     var firstFocused by remember { mutableStateOf(false) }
     var lastFocused by remember { mutableStateOf(false) }
     val status = SeerrRequests.of(item)
+    val stepped = remember { longArrayOf(0L) }
+    // A held key pages at a pace the slides can follow.
+    fun step(by: Int, e: KeyEvent) {
+        if (e.repeatCount > 0 && e.eventTime - stepped[0] < com.finmax.ui.components.HeldSlideMs) return
+        stepped[0] = e.eventTime
+        onStep(by)
+    }
     Row(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.height(com.finmax.ui.components.PlayRowHeight).onPreviewKeyEvent { e ->
             if (e.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
             when (e.nativeKeyEvent.keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> if (firstFocused) { onStep(-1); true } else false
-                KeyEvent.KEYCODE_DPAD_RIGHT -> if (lastFocused) { onStep(1); true } else false
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (firstFocused) { step(-1, e.nativeKeyEvent); true } else false
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (lastFocused) { step(1, e.nativeKeyEvent); true } else false
                 KeyEvent.KEYCODE_DPAD_DOWN -> { onDown(); true }
                 else -> false
             }
@@ -470,7 +494,7 @@ private fun HeroActions(item: SeerrItem, nav: Navigator, primaryReq: FocusReques
         val (label, icon) = when {
             status >= 5 && item.jellyfinId != null -> "Watch now" to Ic.Play
             status <= 1 -> "Request" to Ic.Add
-            else -> (seerrStatusLabel(status) ?: "") to (if (status >= 4) Ic.CheckCircle else Ic.Clock)
+            else -> (requestLabel(status) ?: "") to (if (status >= 4) Ic.CheckCircle else Ic.Clock)
         }
         PillButton(label, { nav.openSeerr(item, requestNow = status <= 1) }, icon = icon, primary = true, modifier = primary, round = icon == Ic.Play && com.finmax.ui.components.roundPlay())
         GhostButton("More info", { nav.push(Route.SeerrTitle(item)) }, modifier = Modifier.onFocusChanged { lastFocused = it.isFocused }.focusMemory("hero/info"))
@@ -490,34 +514,50 @@ private fun HeroInfo(item: SeerrItem, right: Boolean) {
             // The button already says where a request stands; only "Watch now" leaves it out.
             badge = SeerrRequests.of(item).let { s -> seerrStatusLabel(s).takeIf { s >= 5 && item.jellyfinId != null } },
         )
-        Text(
+        if (item.overview.isNotBlank()) Text(
             item.overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, maxLines = 3, overflow = TextOverflow.Ellipsis,
             textAlign = if (right) androidx.compose.ui.text.style.TextAlign.End else null, modifier = Modifier.padding(top = 10.dp),
         )
     }
 }
 
+/** The focused title's art behind the rows, or the genre's: glass under the info on the left and under the rows. */
 @Composable
-private fun RowsHeader(focused: SeerrItem?, genre: SeerrGenre?, modifier: Modifier) =
-    com.finmax.ui.components.FocusSwap(genre ?: focused, modifier, key = { (it as? SeerrGenre)?.let { g -> "genre/${g.mediaType}/${g.id}" } ?: (it as? SeerrItem)?.key }) { shown ->
+private fun RowsArt(state: DiscoverState) {
+    val genre = state.focusedGenre
+    val item = state.focused
+    val beside = remember(genre, item, state.focusedRow) {
+        val row = state.rows.getOrNull(state.focusedRow)
+        if (genre != null) row?.genres.orEmpty().let { all -> all.indexOf(genre).let { i -> listOf(i + 1, i - 1).mapNotNull { all.getOrNull(it)?.backdrop } } }
+        else row?.items.orEmpty().let { all -> all.indexOfFirst { it.key == item?.key }.let { i -> listOf(i + 1, i - 1).mapNotNull { all.getOrNull(it)?.backdropMedium } } }
+    }
+    val art = com.finmax.ui.components.rememberHeroPicture(
+        if (genre != null) genre.backdrop else item?.backdropMedium, beside, com.finmax.ui.components.BakedGlass.Rows, restMs = 260,
+    )
+    com.finmax.ui.components.HeroArt(art, mirrored = false, direction = 0)
+}
+
+@Composable
+private fun RowsHeader(state: DiscoverState, modifier: Modifier) =
+    com.finmax.ui.components.FocusSwap(state.focusedGenre ?: state.focused, modifier, key = { (it as? SeerrGenre)?.let { g -> "genre/${g.mediaType}/${g.id}" } ?: (it as? SeerrItem)?.key }) { shown ->
     Column(Modifier.width(640.dp).height(150.dp), verticalArrangement = Arrangement.Bottom) {
         if (shown is SeerrGenre) {
-            BigTitle(shown.name, maxLines = 1)
+            BigTitle(shown.name, maxLines = 1, caps = false)
             Text(if (shown.mediaType == "movie") "Movies" else "Shows", style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, modifier = Modifier.padding(top = 6.dp))
             return@Column
         }
         val item = shown as? SeerrItem
         if (item == null) {
-            BigTitle("Discover", maxLines = 1)
+            BigTitle("Discover", maxLines = 1, caps = false)
             Text("Pick a genre, or anything that catches your eye.", style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim)
             return@Column
         }
         BigTitle(item.title, maxLines = 1)
         MetaLine(
             listOfNotNull(if (item.isMovie) "Movie" else "Series", item.year, item.rating?.let { "★ %.1f".format(it) }),
-            Modifier.padding(top = 6.dp), color = Fm.Text, badge = seerrStatusLabel(SeerrRequests.of(item)),
+            Modifier.padding(top = 6.dp), color = Fm.Text, badge = requestLabel(SeerrRequests.of(item), item.key),
         )
-        Text(item.overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        if (item.overview.isNotBlank()) Text(item.overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -526,12 +566,15 @@ private fun RowsHeader(focused: SeerrItem?, genre: SeerrGenre?, modifier: Modifi
  * in Jellyseerr); a round badge top right says it's requested (clock) or in the library (check).
  */
 @Composable
-internal fun SeerrCard(item: SeerrItem, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
-    FocusTile(onClick = onClick, onFocused = onFocus, modifier = if (com.finmax.ui.Device.touch) modifier.arrive(item.key) else modifier) {
+internal fun SeerrCard(item: SeerrItem, modifier: Modifier, onFocus: () -> Unit, onHold: (() -> Unit)? = null, onClick: () -> Unit) {
+    FocusTile(onClick = onClick, onLongClick = onHold, onFocused = onFocus, modifier = if (com.finmax.ui.Device.touch) modifier.arrive(item.key) else modifier) {
         item.poster?.let { AsyncImage(it, item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             ?: Text(item.title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.Center).padding(8.dp))
         TypePill(item.isMovie, Modifier.align(Alignment.TopStart).padding(7.dp))
         StatusBadge(SeerrRequests.of(item), Modifier.align(Alignment.TopEnd).padding(6.dp))
+        com.finmax.FinmaxApp.instance.arrivals.of(item.key).firstNotNullOfOrNull { it.progress }?.let {
+            com.finmax.ui.components.ProgressStripe(it.toFloat(), Modifier.align(Alignment.BottomCenter))
+        }
     }
 }
 
@@ -545,6 +588,16 @@ private fun TypePill(movie: Boolean, modifier: Modifier) {
     }
 }
 
+/**
+ * Where a title stands, in words. HolyArrs says how far a request of one's own is ([key]); of any other it only
+ * says that it is wanted, which is not yet a download as with Seerr's "Processing".
+ */
+internal fun requestLabel(status: Int, key: String? = null): String? {
+    val app = com.finmax.FinmaxApp.instance
+    return key?.let { k -> app.arrivals.of(k).firstOrNull { !it.copy }?.words }
+        ?: seerrStatusLabel(if (status == 3 && app.settings.current.discoverHolyArrs) 2 else status)
+}
+
 @Composable
 internal fun StatusBadge(status: Int, modifier: Modifier = Modifier) {
     val icon = when (status) {
@@ -553,6 +606,6 @@ internal fun StatusBadge(status: Int, modifier: Modifier = Modifier) {
         else -> return
     }
     Box(modifier.size(22.dp).background(Fm.Noir.copy(alpha = 0.78f), CircleShape), contentAlignment = Alignment.Center) {
-        Icon(icon, seerrStatusLabel(status), Modifier.size(15.dp), tint = Fm.Accent)
+        Icon(icon, requestLabel(status), Modifier.size(15.dp), tint = Fm.Accent)
     }
 }

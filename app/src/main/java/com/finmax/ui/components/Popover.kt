@@ -1,5 +1,18 @@
 package com.finmax.ui.components
 
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.geometry.Offset
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
@@ -56,6 +69,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.delay
@@ -75,6 +89,7 @@ private const val EnterMs = 320
 @Composable
 fun Modifier.popoverBlur(active: Boolean, width: Dp = 340.dp): Modifier {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    @Suppress("NAME_SHADOWING") val active = active && !com.finmax.ui.Device.menuLeaving
     val shown = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(active) { shown.animateTo(if (active) 1f else 0f, androidx.compose.animation.core.tween(if (active) EnterMs else 200, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
     val sharp by remember { androidx.compose.runtime.derivedStateOf { shown.value == 0f } }
@@ -113,15 +128,22 @@ fun Modifier.popoverBlur(active: Boolean, width: Dp = 340.dp): Modifier {
  * menu when it opens, unless something inside already took it.
  */
 @Composable
-fun Popover(title: String, width: Dp = 340.dp, footer: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+fun Popover(
+    title: String, width: Dp = 340.dp, footer: (@Composable () -> Unit)? = null,
+    /** True while the menu shows but must not take the focus yet. */
+    wait: () -> Boolean = { false },
+    content: @Composable () -> Unit,
+) {
     androidx.compose.runtime.DisposableEffect(Unit) { com.finmax.ui.Device.menus++; onDispose { com.finmax.ui.Device.menus-- } }
     if (com.finmax.ui.Device.narrow) return Sheet(title, footer, content)
     val req = remember { FocusRequester() }
     val shown = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(Unit) { shown.animateTo(1f, glideSpring()) }
+    LeaveOnBack({ shown.animateTo(0f, LeaveSpec) }) { shown.animateTo(1f, glideSpring()) }
     var hasFocus by remember { mutableStateOf(false) }
     val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     LaunchedEffect(Unit) {
+        while (wait()) delay(16)
         repeat(10) {
             delay(60)
             if (hasFocus) return@LaunchedEffect
@@ -169,60 +191,148 @@ fun Popover(title: String, width: Dp = 340.dp, footer: (@Composable () -> Unit)?
     }
 }
 
+private val LeaveSpec = androidx.compose.animation.core.tween<Float>(150, easing = androidx.compose.animation.core.FastOutLinearInEasing)
+
+/**
+ * Back plays the menu out before the page's own Back handler takes it away. Where that handler only goes a
+ * step back inside the menu, the menu comes in again with the new step.
+ */
+@Composable
+private fun LeaveOnBack(out: suspend () -> Unit, comeBack: suspend () -> Unit) {
+    val dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher ?: return
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    androidx.compose.runtime.DisposableEffect(dispatcher, owner) {
+        var leaving = false
+        val mine = object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (leaving) return
+                leaving = true
+                scope.launch {
+                    com.finmax.ui.Device.menuLeaving = true
+                    out()
+                    isEnabled = false
+                    dispatcher.onBackPressed()
+                    delay(50)
+                    isEnabled = true
+                    leaving = false
+                    com.finmax.ui.Device.menuLeaving = false
+                    comeBack()
+                }
+            }
+        }
+        dispatcher.addCallback(owner, mine)
+        onDispose { mine.remove(); com.finmax.ui.Device.menuLeaving = false }
+    }
+}
+
 /** Touch: a tap beside the menu closes it, like Back. */
 private fun Modifier.tapOutside(back: androidx.activity.OnBackPressedDispatcher?): Modifier =
     if (!com.finmax.ui.Device.touch) this else pointerInput(back) { detectTapGestures { back?.onBackPressed() } }
 
 /**
  * [Popover] on a phone: the same menu, without a container, rising from the bottom edge over the
- * blurred page. It follows the finger down
- * from its handle and closes on a flick, a long enough pull, or a tap above it.
+ * blurred page. It follows the finger down from anywhere on it (its list first scrolls to its top) and
+ * closes on a flick, a long enough pull, or a tap above it.
  */
 @Composable
 private fun Sheet(title: String, footer: (@Composable () -> Unit)?, content: @Composable () -> Unit) {
     val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val shown = remember { androidx.compose.animation.core.Animatable(0f) }
-    val pull = remember { androidx.compose.animation.core.Animatable(0f) }
-    var height by remember { androidx.compose.runtime.mutableIntStateOf(1) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val drag = remember { SheetDrag(scope, with(density) { 300.dp.toPx() }) { back?.onBackPressed() } }
     LaunchedEffect(Unit) { shown.animateTo(1f, glideSpring()) }
+    LeaveOnBack({ if (drag.pull < drag.height) shown.animateTo(0f, LeaveSpec) }) { drag.pull = 0f; shown.animateTo(1f, glideSpring()) }
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().tapOutside(back).graphicsLayer { alpha = shown.value * (1f - pull.value / height).coerceIn(0f, 1f) }.background(Fm.Bg.copy(alpha = 0.5f)))
+        Box(Modifier.fillMaxSize().tapOutside(back).graphicsLayer { alpha = shown.value * (1f - drag.pull / drag.height).coerceIn(0f, 1f) }.background(Fm.Bg.copy(alpha = 0.5f)))
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .heightIn(max = com.finmax.ui.Device.height * 0.8f)
-                .onSizeChanged { height = it.height.coerceAtLeast(1) }
-                .graphicsLayer { translationY = (1f - shown.value) * size.height + pull.value }
+                .onSizeChanged { drag.height = it.height.coerceAtLeast(1) }
+                .pointerInput(Unit) { drag.watch(this) }
+                .graphicsLayer { translationY = (1f - shown.value) * size.height + drag.pull }
                 // Darker toward the menu, starting well above it, so it has no edge.
                 .drawBehind {
                     val rise = 140.dp.toPx()
                     drawRect(
                         Brush.verticalGradient(0f to Color.Transparent, 0.5f to Fm.Bg.copy(alpha = 0.5f), 1f to Fm.Bg.copy(alpha = 0.86f), startY = -rise, endY = 60.dp.toPx()),
-                        topLeft = androidx.compose.ui.geometry.Offset(0f, -rise), size = androidx.compose.ui.geometry.Size(size.width, size.height + rise * 2),
+                        topLeft = Offset(0f, -rise), size = androidx.compose.ui.geometry.Size(size.width, size.height + rise * 2),
                     )
                 }
                 // Taps on the sheet itself stay on it.
                 .pointerInput(Unit) { detectTapGestures { } }
+                .nestedScroll(drag)
+                .draggable(rememberDraggableState { drag.move(it) }, Orientation.Vertical, onDragStarted = { drag.hold() }, onDragStopped = { drag.release() })
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
                 .padding(bottom = 12.dp),
         ) {
-            Column(
-                Modifier.fillMaxWidth().draggable(
-                    rememberDraggableState { d -> scope.launch { pull.snapTo((pull.value + d).coerceAtLeast(0f)) } }, Orientation.Vertical,
-                    onDragStopped = { speed ->
-                        if (speed > 1200f || (speed > -300f && pull.value > height / 3f)) {
-                            pull.animateTo(height.toFloat(), androidx.compose.animation.core.spring(stiffness = 500f), initialVelocity = speed)
-                            back?.onBackPressed()
-                        } else pull.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f), initialVelocity = speed)
-                    },
-                ),
-            ) {
+            Column(Modifier.fillMaxWidth()) {
                 Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp).width(36.dp).height(4.dp).background(Color.White.copy(alpha = 0.4f), ButtonShape))
                 Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 14.dp))
             }
             Box(Modifier.weight(1f, fill = false).padding(horizontal = 8.dp)) { content() }
             if (footer != null) Box(Modifier.align(Alignment.End).padding(top = 12.dp, end = 16.dp)) { footer() }
         }
+    }
+}
+
+/** How far a [Sheet] is pulled down, by its own drag or by its list once that is at its top. */
+private class SheetDrag(private val scope: kotlinx.coroutines.CoroutineScope, /** This fast (px per second) closes it from anywhere. */ private val flick: Float, private val close: () -> Unit) : NestedScrollConnection {
+    var pull by androidx.compose.runtime.mutableFloatStateOf(0f)
+    var height by androidx.compose.runtime.mutableIntStateOf(1)
+    private var going: kotlinx.coroutines.Job? = null
+
+    private val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+
+    /**
+     * Measures the finger from outside the part that moves. Everything inside goes along with the finger, so
+     * there it seems to stand still, and a flick would count as letting go.
+     */
+    suspend fun watch(input: androidx.compose.ui.input.pointer.PointerInputScope) = input.awaitEachGesture {
+        val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        tracker.resetTracking()
+        tracker.addPointerInputChange(first)
+        do {
+            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == first.id } ?: break
+            tracker.addPointerInputChange(change)
+        } while (change.pressed)
+    }
+
+    /** A finger catches the sheet, also on its way back or out. */
+    fun hold() { going?.cancel() }
+
+    fun move(by: Float) { pull = (pull + by).coerceAtLeast(0f) }
+
+    fun release() {
+        going?.cancel()
+        val speed = tracker.calculateVelocity().y
+        val out = speed > flick || (speed > -flick / 4 && pull > height / 3f)
+        going = scope.launch {
+            androidx.compose.animation.core.animate(pull, if (out) height.toFloat() else 0f, speed, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f)) { v, _ -> pull = v.coerceAtLeast(0f) }
+            if (out) { pull = height.toFloat(); close() }
+        }
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput || pull == 0f) return Offset.Zero
+        hold()
+        val before = pull
+        move(available.y)
+        return Offset(0f, pull - before)
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
+        hold()
+        move(available.y)
+        return Offset(0f, available.y)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        if (pull == 0f) return Velocity.Zero
+        release()
+        return available
     }
 }
 
@@ -270,4 +380,22 @@ fun PopoverItem(
             Text(text, style = if (com.finmax.ui.Device.touch) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall, maxLines = if (com.finmax.ui.Device.touch) 2 else 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
+}
+
+/** Long text: it scrolls by finger; with a remote it takes the focus itself, and Up and Down read through it until its end. */
+@Composable
+fun Modifier.readByRemote(scroll: androidx.compose.foundation.ScrollState): Modifier {
+    if (com.finmax.ui.Device.touch) return verticalScroll(scroll)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var focused by remember { mutableStateOf(false) }
+    return border(2.dp, if (focused) Fm.Focus else Color.Transparent, RoundedCornerShape(14.dp))
+        .onFocusChanged { focused = it.isFocused }
+        .onKeyEvent { e ->
+            val k = e.nativeKeyEvent
+            val by = when (k.keyCode) { android.view.KeyEvent.KEYCODE_DPAD_DOWN -> 1; android.view.KeyEvent.KEYCODE_DPAD_UP -> -1; else -> 0 }
+            if (k.action != android.view.KeyEvent.ACTION_DOWN || by == 0 || !(if (by > 0) scroll.canScrollForward else scroll.canScrollBackward)) false
+            else { scope.launch { scroll.animateScrollTo((scroll.value + by * 420).coerceIn(0, scroll.maxValue)) }; true }
+        }
+        .focusable()
+        .verticalScroll(scroll)
 }

@@ -141,6 +141,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
     var loading by mutableStateOf(true); private set
     var isPlaying by mutableStateOf(false); private set
     var buffering by mutableStateOf(false); private set
+    var videoSize by mutableStateOf(androidx.media3.common.VideoSize.UNKNOWN); private set
     var ended by mutableStateOf(false); private set
     var speed by mutableFloatStateOf(1f); private set
     var segments by mutableStateOf<List<MediaSegmentDto>>(emptyList()); private set
@@ -184,6 +185,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
     private var cueJob: Job? = null
     private var triedFallback = false
     private var reportedStart = false
+    private var sitting: com.finmax.data.ViewingLog.Sitting? = null
 
     val streams: List<MediaStream> get() = source?.mediaStreams.orEmpty()
     val audioStreams get() = streams.filter { it.type == MediaStreamType.AUDIO }
@@ -196,6 +198,8 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                sitting?.playing(playing)
+                if (!playing) sitting?.stretch()
                 if (reportedStart) reportProgress()
             }
 
@@ -207,6 +211,8 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
                 }
                 if (state == Player.STATE_ENDED) ended = true
             }
+
+            override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) { videoSize = size }
 
             override fun onTracksChanged(tracks: Tracks) = applyTrackOverrides(tracks)
 
@@ -225,6 +231,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
             override fun onPlaybackParametersChanged(p: androidx.media3.common.PlaybackParameters) { speed = p.speed }
         })
         isPlaying = player.isPlaying // an adopted player is already running
+        videoSize = player.videoSize
     }
 
     fun start(req: PlayRequest) {
@@ -539,6 +546,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
     private fun reportStart() {
         reportedStart = true
         val it = item ?: return
+        sitting = app.viewing.Sitting(session.user.userId, it).also { s -> s.playing(player.isPlaying) }
         val pos = player.currentPosition
         app.appScope.launch {
             runCatching {
@@ -554,11 +562,19 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         }
         progressJob?.cancel()
         progressJob = scope.launch {
+            var ticks = 0
             while (isActive) {
                 delay(10_000)
                 reportProgress()
+                if (++ticks % 30 == 0) sitting?.stretch() // a stick powered by the TV dies with it, without a word
             }
         }
+    }
+
+    /** finmax goes out of sight, and may never come back to say so. */
+    fun leaving() {
+        reportProgress()
+        sitting?.stretch()
     }
 
     fun reportProgress() {
@@ -584,8 +600,17 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         val it = item ?: return
         val sessionId = playSessionId
         val sourceId = source?.id
+        app.settings.hideNext(session.user.userId, it.id.toString(), false) // watched again: it may be the show's next one
         val finished = durationMs > 0 && posMs >= durationMs * 0.9 // where Jellyfin counts it as watched
         progressJob?.cancel()
+        sitting?.stretch(finished)
+        sitting = null
+        // Shown at once on the page under the player and in every row; the server's own answer follows.
+        val runtimeMs = (it.runTimeTicks ?: 0) / TICKS_PER_MS
+        com.finmax.data.LiveItems.of(it)?.let { d ->
+            val s = com.finmax.data.WatchRules.stoppedAt(posMs, runtimeMs, d.played)
+            com.finmax.data.LiveItems.put(it.id, d.copy(played = s.watched, playbackPositionTicks = s.positionMs * TICKS_PER_MS, playedPercentage = s.percent))
+        }
         // Runs on the app scope so it still completes after the screen is gone.
         app.appScope.launch {
             runCatching {
@@ -593,6 +618,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
                     PlaybackStopInfo(itemId = it.id, mediaSourceId = sourceId, positionTicks = posMs * TICKS_PER_MS, playSessionId = sessionId, failed = false),
                 )
             }
+            com.finmax.data.MediaRepository(session).refresh(it.id)
             if (finished) app.holyArrs.finished(it)
         }
     }
@@ -609,10 +635,14 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         if (reportedStart) {
             // At the very end Jellyfin needs the full runtime to mark the item watched.
             reportStopped(if (ended) durationMs else player.currentPosition)
+            reportedStart = false // stopping below must not report the film as still open
         }
         scope.cancel()
         mediaSession.release()
-        player.release()
+        if (isMpv) return player.release()
+        // Released while it still works, it holds up the screen for half a second: stopped now, released once it is idle.
+        player.stop()
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ player.release() }, 900)
     }
 
     companion object {

@@ -18,7 +18,19 @@ sealed interface Route {
     data object Discover : Tab
     data object Settings : Tab
 
-    data class Library(val id: UUID, val name: String, val type: org.jellyfin.sdk.model.api.CollectionType? = null) : Route
+    data class Library(
+        /** Null: everything of this type on the server. */
+        val id: UUID?, val name: String, val type: org.jellyfin.sdk.model.api.CollectionType? = null,
+        val sort: com.finmax.data.SortChoice = com.finmax.data.SortChoice.NAME,
+    ) : Route
+    /** A Home or title page row opened as a page; [shown] is what the row had, so nothing seen there disappears. */
+    data class Titles(val title: String, val key: String, val wide: Boolean, val shown: List<org.jellyfin.sdk.model.api.BaseItemDto>) : Route
+    data class Genres(val genres: List<org.jellyfin.sdk.model.api.BaseItemDto>, val art: Map<String, String>) : Route
+    data class Cast(val people: List<org.jellyfin.sdk.model.api.BaseItemPerson>) : Route
+    /** Everything watched, newest first. */
+    data object History : Route
+    /** "Pick for me": time and mood in, three unwatched titles out. */
+    data object Pick : Route
     data class Genre(val name: String, val parentId: UUID?) : Route
     data class Detail(val id: UUID) : Route
     /** A cast or crew member: their photo, biography and everything of theirs in the library. */
@@ -27,6 +39,12 @@ sealed interface Route {
     data class SeerrTitle(val item: com.finmax.data.SeerrItem, val requestNow: Boolean = false) : Route
     data class SeerrPerson(val person: com.finmax.data.SeerrPerson) : Route
     data class SeerrGenre(val genre: com.finmax.data.SeerrGenre) : Route
+    /** A Discover row opened as a page; [items] when the row already holds them all. */
+    data class SeerrRow(val title: String, val key: String, val items: List<com.finmax.data.SeerrItem>? = null) : Route
+    /** What was asked of HolyArrs: on its way, waiting, and done lately. */
+    data object Requests : Route
+    data class SeerrGenres(val title: String, val genres: List<com.finmax.data.SeerrGenre>) : Route
+    data class SeerrCast(val people: List<com.finmax.data.SeerrPerson>) : Route
     data class Player(
         val itemId: UUID,
         val fromStart: Boolean = false,
@@ -41,6 +59,8 @@ sealed interface Route {
         val mpv: Boolean = false,
     ) : Route
     data object Profiles : Route
+    /** The phone as the TV's remote. */
+    data object Remote : Route
 }
 
 /**
@@ -56,6 +76,14 @@ class Entry(val route: Route, /** The tapped card (in the window) this page grow
 
     /** Something over the page took the focus and is gone: give it back to where it was. */
     fun refocus() { pendingRestore = true; restores++ }
+
+    /** A list went from [before] to [after] (focus keys): if the focused card left it, focus its neighbour. */
+    fun follow(before: List<String>, after: List<String>) {
+        val at = focusKey ?: return
+        if (at !in before || at in after) return
+        focusKey = com.finmax.data.WatchRules.neighbour(at, before, after) ?: return
+        refocus()
+    }
 
     private val arrived = HashSet<Any>()
     private var wave = 0L
@@ -81,10 +109,17 @@ class Navigator {
     /** Where the pages' top left corner is in the window. */
     var origin = androidx.compose.ui.geometry.Offset.Zero
 
+    /** Open over the page: what a held card offers. */
+    var menu by androidx.compose.runtime.mutableStateOf<com.finmax.ui.components.CardMenu?>(null)
+
+    /** Open over the page: which TV should play this. */
+    var send by androidx.compose.runtime.mutableStateOf<com.finmax.ui.remote.SendTo?>(null)
+
     val stack = mutableStateListOf(Entry(Route.Home))
     val top get() = stack.last()
 
     fun push(route: Route) {
+        if (route == top.route) return // a double tap opens a page once
         // The player's picture is a hole in the window: it can't be scaled or moved along.
         move = if (route is Route.Player || top.route is Route.Player) Move.FADE else Move.PUSH
         stack.add(Entry(route, com.finmax.ui.components.TappedCard.bounds))

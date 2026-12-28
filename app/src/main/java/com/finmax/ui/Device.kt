@@ -25,6 +25,11 @@ object Device {
     var bottom by mutableStateOf(0.dp)
     /** Open menus. The tabs at the bottom make way for them. */
     var menus by mutableIntStateOf(0)
+    /** The open menu is on its way out; the page behind it sharpens meanwhile. */
+    var menuLeaving by mutableStateOf(false)
+
+    /** What the app shows at its root right now. While two of them cross-fade, only this one sets the sizes here. */
+    var stage: Any? = null
 
     /** Too narrow for the tabs along the top: they move to the bottom edge. */
     val bottomTabs: Boolean get() = touch && width < 840.dp

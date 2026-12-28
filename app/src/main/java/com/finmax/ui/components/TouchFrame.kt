@@ -71,6 +71,8 @@ import com.finmax.data.TabBar
 import com.finmax.ui.Device
 import com.finmax.ui.Navigator
 import com.finmax.ui.Route
+import com.finmax.ui.remote.RemoteBar
+import com.finmax.ui.remote.RemoteBarHeight
 import com.finmax.ui.theme.Fm
 
 /**
@@ -82,18 +84,22 @@ fun TouchFrame(nav: Navigator? = null, content: @Composable () -> Unit) {
     if (!Device.touch) return content()
     val insets = WindowInsets.safeDrawing
     val top = insets.asPaddingValues().calculateTopPadding()
-    SideEffect { Device.top = top }
-    // The player draws edge to edge and keeps its own controls clear of the notch.
-    if (nav?.top?.route is Route.Player) return content()
+    val stage = remember { Device.stage }
+    SideEffect { if (Device.stage === stage) Device.top = top }
+    // The player draws edge to edge and keeps its own controls clear of the notch. It stays inside the same
+    // boxes as every page: called from anywhere else, all pages would be built anew and nothing could fade.
+    val playing = nav?.top?.route is Route.Player
     val typing = WindowInsets.ime.asPaddingValues().calculateBottomPadding() > 0.dp
-    val tabs = nav != null && Device.bottomTabs && nav.top.route != Route.Profiles && !typing
+    val tabs = nav != null && !playing && Device.bottomTabs && nav.top.route != Route.Profiles && nav.top.route != Route.Remote && !typing
     val style = FinmaxApp.instance.settings.state.collectAsState().value.tabBar
     val edge = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bar = if (style == TabBar.PILL) PillHeight + pillLift(edge) else TabsHeight + edge
+    val remote = nav != null && !playing && !typing && nav.top.route != Route.Profiles && nav.top.route != Route.Remote && FinmaxApp.instance.link.tvs.any { it.item != null }
+    val remoteRoom = if (remote) RemoteBarHeight + 16.dp else 0.dp
     // The glass pill shows the page behind it, blurred: the page is recorded as it draws.
     val page = rememberGraphicsLayer().takeIf { tabs && style == TabBar.PILL && canBlurLive }
-    SideEffect { Device.bottom = if (tabs) bar else 0.dp }
-    Box(Modifier.fillMaxSize().windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal))) {
+    SideEffect { if (Device.stage === stage) Device.bottom = (if (tabs) bar else 0.dp) + remoteRoom }
+    Box(Modifier.fillMaxSize().then(if (playing) Modifier else Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Horizontal)))) {
         Box(
             Modifier.fillMaxSize().then(
                 if (page == null) Modifier else Modifier.drawWithContent {
@@ -101,14 +107,21 @@ fun TouchFrame(nav: Navigator? = null, content: @Composable () -> Unit) {
                     drawLayer(page)
                 },
             ).then(
-                if (tabs) Modifier
+                if (tabs || playing) Modifier
                 // Sign-in and profiles have a glow in the corner: it runs to the screen's edge.
                 else Modifier.windowInsetsPadding(if (nav == null || nav.top.route == Route.Profiles) WindowInsets.ime else insets.only(WindowInsetsSides.Bottom)),
             ),
         ) { content() }
         AnimatedVisibility(tabs && Device.menus == 0, Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(220)), exit = fadeOut(tween(160))) {
-            if (style == TabBar.PILL) PillTabs(nav!!, page, edge) else BottomTabs(nav!!, clear = style == TabBar.CLEAR)
+            if (style == TabBar.PILL) PillTabs(nav!!, page, edge) else BottomTabs(nav!!, clear = style == TabBar.FINMAX)
         }
+        // On a wide window the bar keeps to the corner: a title's buttons run along the bottom from the left.
+        val corner = !Device.bottomTabs
+        if (nav != null) AnimatedVisibility(
+            remote && Device.menus == 0,
+            Modifier.align(if (corner) Alignment.BottomEnd else Alignment.BottomCenter).padding(start = 8.dp, end = if (corner) Device.margin else 8.dp, bottom = 8.dp + if (tabs) bar else edge),
+            enter = fadeIn(tween(220)), exit = fadeOut(tween(160)),
+        ) { RemoteBar(nav, if (corner) Modifier.widthIn(max = 280.dp) else Modifier) }
     }
 }
 
@@ -129,7 +142,7 @@ private fun BottomTabs(nav: Navigator, clear: Boolean) {
     }
 }
 
-private val Navigator.openTab get() = stack.getOrNull(1)?.route as? Route.Tab ?: Route.Home
+internal val Navigator.openTab get() = stack.getOrNull(1)?.route as? Route.Tab ?: Route.Home
 
 @Composable
 private fun TabButton(nav: Navigator, route: Route.Tab, label: String, idle: Color, modifier: Modifier, height: Dp) {

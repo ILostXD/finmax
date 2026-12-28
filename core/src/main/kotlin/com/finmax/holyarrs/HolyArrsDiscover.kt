@@ -8,6 +8,7 @@ import com.finmax.data.SeerrPage
 import com.finmax.data.SeerrPerson
 import com.finmax.data.SeerrPersonInfo
 import com.finmax.data.SeerrSeason
+import com.finmax.data.Career
 import com.finmax.data.tmdbImage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -80,17 +81,20 @@ class HolyArrsDiscover(
     }
 
     override suspend fun person(personId: Int): SeerrPersonInfo {
-        val o = client.get("people/$personId").obj("person")
+        val page = client.get("people/$personId")
+        val o = page.obj("person")
+        val stats = page.obj("stats")
         return SeerrPersonInfo(
             o.str("name").orEmpty(), o.str("birthday"), o.str("deathday"), o.str("birthplace"), o.str("biography"),
             picture(o.str("profile"))?.let { tmdbImage(it, "h632") },
+            o.str("department"), Career(stats.int("films"), stats.int("shows"), stats.int("first_year")),
         )
     }
 
     /** Movies only: HolyArrs lists no shows for a person. */
     override suspend fun credits(personId: Int): List<SeerrItem> {
         val lib = library()
-        return client.get("people/$personId", "sort" to "popular", "role" to "actor", "page_size" to "100")
+        return client.get("people/$personId", "sort" to "popular", "role" to "all", "page_size" to "100")
             .list("movies").mapNotNull { looked(it, "movie", lib) }.distinctBy { it.key }
     }
 
@@ -127,6 +131,18 @@ class HolyArrsDiscover(
             certification = o.str("rating"),
             // HolyArrs lets people take back their own ask only while it waits for approval.
             requestId = ask.int("id")?.takeIf { ask.str("state") == "asked" && ask.bool("mine") },
+            overview = o.str("overview"),
+            rating = o.double("score")?.takeIf { it > 0 },
+        )
+    }
+
+    /** The title a key like "movie/603" stands for. */
+    suspend fun title(key: String): SeerrItem? {
+        val (type, id) = key.split("/")
+        val o = client.get("metadata/${kind(type)}/$id") as JsonObject
+        return listed(o, library())?.copy(
+            logoPath = picture(o.str("logo"))?.takeIf { it.endsWith(".png") }, inCinemas = o.obj("dates").str("theaters"),
+            atHome = o.obj("dates").let { d -> listOfNotNull(d.str("digital"), d.str("physical"), d.str("first_air")).minOrNull() },
         )
     }
 
@@ -185,6 +201,7 @@ class HolyArrsDiscover(
             backdropPath = picture(o.str("backdrop")),
             status = status(jellyfinId != null, o.obj("ask").str("state"), o.int("title_id") != null),
             jellyfinId = jellyfinId,
+            role = o.strings("characters").firstOrNull(),
         )
     }
 

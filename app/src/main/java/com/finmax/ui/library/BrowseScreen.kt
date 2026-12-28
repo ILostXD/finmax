@@ -38,6 +38,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.finmax.FinmaxApp
 import com.finmax.data.FilterChoice
+import com.finmax.data.LiveItems
+import com.finmax.data.keeps
 import com.finmax.data.MediaRepository
 import com.finmax.data.SortChoice
 import com.finmax.ui.LocalNav
@@ -47,7 +49,7 @@ import com.finmax.ui.components.MediaCard
 import com.finmax.ui.components.MessagePanel
 import com.finmax.ui.components.PillButton
 import com.finmax.ui.components.ScreenState
-import com.finmax.ui.components.SkeletonRow
+import com.finmax.ui.components.boneCards
 import com.finmax.ui.components.BackBar
 import com.finmax.ui.components.BarPage
 import com.finmax.ui.components.focusMemory
@@ -72,10 +74,11 @@ class BrowseState(
     val types: List<BaseItemKind>?,
     defaultFilter: FilterChoice = FilterChoice.ALL,
     genre: String? = null,
+    sort: SortChoice = SortChoice.NAME,
 ) : ScreenState() {
     val items = mutableStateListOf<BaseItemDto>()
     var total by mutableIntStateOf(-1)
-    var sort by mutableStateOf(SortChoice.NAME)
+    var sort by mutableStateOf(sort)
     var filter by mutableStateOf(defaultFilter)
     var genre by mutableStateOf(genre)
     var genres by mutableStateOf<List<String>>(emptyList())
@@ -95,6 +98,28 @@ class BrowseState(
         error = null
         scope.launch { runCatching { grid.scrollToItem(0) } }
         loadMore()
+    }
+
+    /** Something was watched or marked: titles that no longer fit the filter go at once, then the list loads again in place. */
+    fun sync(entry: com.finmax.ui.Entry) {
+        fun show(now: List<BaseItemDto>) {
+            if (now == items.toList()) return
+            val before = items.map { "g/${it.id}" }
+            items.clear()
+            items += now
+            entry.follow(before, items.map { "g/${it.id}" })
+        }
+        val kept = items.filter { filter.keeps(LiveItems.of(it)) }
+        if (total >= 0) total -= items.size - kept.size
+        show(kept)
+        if (sort == SortChoice.RANDOM) return // asking again would shuffle it
+        val after = job
+        job = scope.launch {
+            after?.join()
+            runCatching {
+                repo.items(parentId = parentId, types = types, sort = sort, filter = filter, genre = genre, limit = items.size.coerceAtLeast(60))
+            }.onSuccess { show(it.items); total = it.totalRecordCount }
+        }
     }
 
     fun loadMore() {
@@ -130,7 +155,7 @@ object BrowseScreen {
             CollectionType.BOXSETS -> listOf(BaseItemKind.BOX_SET)
             else -> listOf(BaseItemKind.MOVIE, BaseItemKind.VIDEO, BaseItemKind.SERIES)
         }
-        BrowseState(it, r.id, types)
+        BrowseState(it, r.id, types, sort = r.sort)
     }
 
     @Composable
@@ -143,6 +168,8 @@ object BrowseScreen {
 private fun Browse(tab: Route.Tab?, title: String, emptyText: String = "Nothing matches these filters.", create: (MediaRepository) -> BrowseState) {
     val repo = FinmaxApp.instance.repo
     val state = entryState { create(repo) }
+    val entry = com.finmax.ui.LocalEntry.current
+    com.finmax.data.SyncOnChange(state) { state.sync(entry) }
     val nav = LocalNav.current
     var pickingGenre by androidx.compose.runtime.remember { mutableStateOf(false) }
 
@@ -175,6 +202,7 @@ private fun Browse(tab: Route.Tab?, title: String, emptyText: String = "Nothing 
                         if (state.genres.isNotEmpty()) {
                             PillButton("Genre: ${state.genre ?: "All"}", { pickingGenre = true }, icon = Ic.Category.takeUnless { com.finmax.ui.Device.narrow })
                         }
+                        if (tab == Route.MyList) PillButton("History", { nav.push(Route.History) }, Modifier.focusMemory("history"), icon = Ic.History.takeUnless { com.finmax.ui.Device.narrow })
                     }
                 }
             }
@@ -189,7 +217,7 @@ private fun Browse(tab: Route.Tab?, title: String, emptyText: String = "Nothing 
                 state.error != null -> item(span = { GridItemSpan(maxLineSpan) }) {
                     MessagePanel("Couldn't load this", state.error!!, actionLabel = "Try again", onAction = { state.reload() })
                 }
-                state.total < 0 -> item(span = { GridItemSpan(maxLineSpan) }) { SkeletonRow(CardStyle.POSTER, 6) }
+                state.total < 0 -> boneCards()
                 state.total == 0 -> item(span = { GridItemSpan(maxLineSpan) }) { MessagePanel("Nothing here", emptyText) }
             }
         }
@@ -224,4 +252,4 @@ fun GenrePicker(genres: List<String>, current: String?, onClose: () -> Unit, onP
 /** Right-hand picker; see [com.finmax.ui.components.Popover] for the look. */
 @Composable
 fun SidePanel(title: String, width: androidx.compose.ui.unit.Dp = 340.dp, footer: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) =
-    com.finmax.ui.components.Popover(title, width, footer, content)
+    com.finmax.ui.components.Popover(title, width, footer, content = content)

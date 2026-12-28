@@ -2,6 +2,7 @@ package com.finmax.ui.home
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -17,6 +18,7 @@ import com.finmax.data.MediaRepository
 import com.finmax.ui.Device
 import com.finmax.ui.LocalNav
 import com.finmax.ui.Navigator
+import com.finmax.data.live
 import com.finmax.ui.Route
 import com.finmax.ui.components.CardStyle
 import com.finmax.ui.components.GhostButton
@@ -48,7 +50,7 @@ internal fun TouchHome(state: HomeState, repo: MediaRepository) {
             ) { SlideActions(item, repo, nav) }
         }
     }
-    TouchBrowse(Route.Home, state.rows, slides) {
+    TouchBrowse(Route.Home, state.rows, slides, state.loading) {
         if (state.loading && state.sections.isEmpty()) items(2) { SkeletonRow(CardStyle.POSTER, 6) }
         state.error?.takeIf { state.sections.isEmpty() }?.let { e ->
             item { MessagePanel("Nothing to show yet", e, actionLabel = "Try again", onAction = { state.refresh() }) }
@@ -60,13 +62,15 @@ internal fun TouchHome(state: HomeState, repo: MediaRepository) {
                 horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
             ) {
                 itemsIndexed(section.items, key = { _, g -> g.id }) { i, g ->
-                    GenreTile(g.name ?: "", state.genreArt[g.name], i, onClick = { nav.push(Route.Genre(g.name ?: "", null)) }, onFocused = {})
+                    if (g.id == com.finmax.ui.library.PickTileItem.id) com.finmax.ui.library.PickTile({ nav.push(Route.Pick) })
+                    else GenreTile(g.name ?: "", state.genreArt[g.name], i, onClick = { nav.push(Route.Genre(g.name ?: "", null)) }, onFocused = {})
                 }
+                section.seeAll?.let { all -> item(key = "all") { com.finmax.ui.components.SeeAllCard({ nav.push(all) }, Modifier.size(156.dp, 86.dp)) } }
             } else {
                 val poster = section.kind == RowKind.POSTER
                 MediaRow(
                     section.title, section.items, if (poster) CardStyle.POSTER else CardStyle.LANDSCAPE, section.key, onOpen = { nav.open(it) },
-                    state = state.rowState(section.key), cardWidth = if (!Device.narrow) null else if (poster) 148.dp else 272.dp,
+                    state = state.rowState(section.key), cardWidth = if (!Device.narrow) null else if (poster) 148.dp else 272.dp, seeAll = section.seeAll,
                 )
             }
         }
@@ -74,8 +78,9 @@ internal fun TouchHome(state: HomeState, repo: MediaRepository) {
 }
 
 @Composable
-private fun SlideActions(item: BaseItemDto, repo: MediaRepository, nav: Navigator) {
-    var fav by remember(item.id) { mutableStateOf(item.userData?.isFavorite == true) }
+private fun SlideActions(slide: BaseItemDto, repo: MediaRepository, nav: Navigator) {
+    val item = slide.live()
+    val fav = item.userData?.isFavorite == true
     val resumable = (item.userData?.playbackPositionTicks ?: 0) > 0
     com.finmax.ui.components.PlayButton(
         if (resumable) "Resume" else "Play now",
@@ -84,6 +89,6 @@ private fun SlideActions(item: BaseItemDto, repo: MediaRepository, nav: Navigato
     GhostButton("Details", { nav.push(Route.Detail(item.id)) })
     IconButton(
         if (fav) Ic.Check else Ic.Add, if (fav) "In My List" else "Add to My List",
-        { FinmaxApp.instance.appScope.launch { runCatching { fav = repo.setFavorite(item.id, !fav) } } }, active = fav,
+        { FinmaxApp.instance.appScope.launch { runCatching { repo.setFavorite(item.id, !fav) } } }, active = fav,
     )
 }

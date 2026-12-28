@@ -48,6 +48,7 @@ import androidx.tv.material3.Text
 import com.finmax.FinmaxApp
 import com.finmax.data.DiscoverSource
 import com.finmax.data.FilterChoice
+import com.finmax.data.keeps
 import com.finmax.data.MediaRepository
 import com.finmax.data.SeerrItem
 import com.finmax.data.SeerrPage
@@ -56,7 +57,9 @@ import com.finmax.ui.Device
 import com.finmax.ui.LocalNav
 import com.finmax.ui.Route
 import com.finmax.ui.components.BarPage
+import com.finmax.ui.components.Bone
 import com.finmax.ui.components.ButtonShape
+import com.finmax.ui.components.boneCards
 import com.finmax.ui.components.CardStyle
 import com.finmax.ui.components.GhostButton
 import com.finmax.ui.components.Ic
@@ -136,6 +139,11 @@ private class SearchState(private val repo: MediaRepository, private val source:
     init {
         run()
         scope.launch { genres = runCatching { repo.genres(null).mapNotNull { it.name } }.getOrDefault(emptyList()) }
+    }
+
+    /** Titles that no longer fit the Watched filter leave the results. */
+    fun dropChanged() {
+        if (where == Where.LIBRARY) library = library.filter { watched.keeps(com.finmax.data.LiveItems.of(it)) }
     }
 
     fun type(q: String) { query = q; run(350) }
@@ -233,9 +241,11 @@ private class SearchState(private val repo: MediaRepository, private val source:
 fun SearchScreen() {
     val app = FinmaxApp.instance
     val state = entryState { SearchState(app.repo, app.discover.takeIf { it.isConfigured }) }
+    com.finmax.data.TypedFromPhone(true, state::type)
     var filtering by remember { mutableStateOf(false) }
     // Closing the filters hands the focus back to their button.
     val filterButton = remember { FocusRequester() }
+    com.finmax.data.SyncOnChange(state) { state.dropChanged() }
     var opened by remember { mutableStateOf(false) }
     LaunchedEffect(filtering) {
         if (filtering) opened = true
@@ -320,6 +330,10 @@ private fun Results(state: SearchState, columns: Int, padding: PaddingValues, mo
                 if (i >= others.size - 12) LaunchedEffect(state.found.items.size) { state.found.more() }
                 SeerrCard(item, Modifier.aspectRatio(2f / 3f).focusMemory("g/${item.key}"), onFocus = {}) { nav.openSeerr(item) }
             }
+        }
+        if (library.isEmpty() && state.searching || others.isEmpty() && state.inDiscover && state.found.waiting) {
+            wide("wait") { Box { Bone(Modifier.padding(top = 12.dp, bottom = 4.dp).size(150.dp, 18.dp)) } }
+            boneCards()
         }
         // A problem on one side shows even when the other found something; "nothing found" only when both came up empty.
         val empty = library.isEmpty() && others.isEmpty() && !state.searching

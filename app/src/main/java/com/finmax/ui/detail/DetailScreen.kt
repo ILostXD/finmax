@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.offset
 import com.finmax.ui.components.episodeLabel
 import com.finmax.ui.home.BigTitle
 import com.finmax.ui.home.RatingLine
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.finmax.ui.components.PopoverItem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +79,8 @@ import com.finmax.ui.LocalNav
 import com.finmax.ui.Route
 import com.finmax.ui.components.BackdropImage
 import com.finmax.ui.components.Badge
+import com.finmax.ui.components.Bone
+import com.finmax.ui.components.SkeletonRow
 import com.finmax.ui.components.CardStyle
 import com.finmax.ui.components.ErrorPanel
 import com.finmax.ui.components.FocusTile
@@ -107,6 +112,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import com.finmax.data.DetailVideo
+import com.finmax.data.SyncOnChange
+import com.finmax.data.live
+import com.finmax.data.notIn
+import com.finmax.data.tmdb
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.MediaStreamType
@@ -120,10 +129,18 @@ class DetailState(private val repo: MediaRepository, val id: UUID, autoLoad: Boo
     var episodes by mutableStateOf<List<BaseItemDto>>(emptyList())
     var nextUp by mutableStateOf<BaseItemDto?>(null)
     var similar by mutableStateOf<List<BaseItemDto>>(emptyList())
+    /** Like this one, but not in the library: from Discover, when it is set up. */
+    var others by mutableStateOf<List<com.finmax.data.SeerrItem>>(emptyList())
     var children by mutableStateOf<List<BaseItemDto>>(emptyList())
-    var favorite by mutableStateOf(false)
-    var played by mutableStateOf(false)
+    private val seen get() = (item.value as? Load.Ok)?.value?.let { com.finmax.data.LiveItems.of(it) }
+    val favorite get() = seen?.isFavorite == true
+    val played get() = seen?.played == true
     var trailer by mutableStateOf<BaseItemDto?>(null)
+    // The parts below the title that are still being asked for.
+    var seekingEpisodes by mutableStateOf(false)
+    var seekingParts by mutableStateOf(true)
+    var seekingSimilar by mutableStateOf(true)
+    var seekingOthers by mutableStateOf(FinmaxApp.instance.discover.isConfigured)
     /** The page already faded into the player once; back here it doesn't do it again. */
     var handedOff = false
 
@@ -138,53 +155,86 @@ class DetailState(private val repo: MediaRepository, val id: UUID, autoLoad: Boo
 
     fun refresh() = load(item) {
         val it = repo.item(id)
-        favorite = it.userData?.isFavorite == true
-        played = it.userData?.played == true
-        scope.launch { similar = runCatching { repo.similar(id) }.getOrDefault(emptyList()) }
+        scope.launch { similar = runCatching { repo.similar(id) }.getOrDefault(emptyList()); seekingSimilar = false }
         scope.launch { trailer = runCatching { repo.localTrailers(id).firstOrNull() }.getOrNull() }
+        scope.launch { others = runCatching { moreOnDiscover(it) }.getOrDefault(emptyList()); seekingOthers = false }
         when (it.type) {
             BaseItemKind.SERIES -> scope.launch {
                 nextUp = runCatching { repo.nextUp(1, seriesId = id).firstOrNull() }.getOrNull()
                 seasons = runCatching { repo.seasons(id) }.getOrDefault(emptyList())
                 val target = seasons.firstOrNull { s -> s.id == nextUp?.seasonId } ?: seasons.firstOrNull()
                 target?.let(::selectSeason)
+                seekingParts = false
             }
-            BaseItemKind.BOX_SET -> scope.launch { children = runCatching { repo.collectionItems(id) }.getOrDefault(emptyList()) }
-            BaseItemKind.PLAYLIST -> scope.launch { children = runCatching { repo.playlistItems(id) }.getOrDefault(emptyList()) }
-            else -> Unit
+            BaseItemKind.BOX_SET -> scope.launch { children = runCatching { repo.collectionItems(id) }.getOrDefault(emptyList()); seekingParts = false }
+            BaseItemKind.PLAYLIST -> scope.launch { children = runCatching { repo.playlistItems(id) }.getOrDefault(emptyList()); seekingParts = false }
+            else -> seekingParts = false
         }
         it
+    }
+
+    private suspend fun moreOnDiscover(item: BaseItemDto): List<com.finmax.data.SeerrItem> {
+        val discover = FinmaxApp.instance.discover
+        if (!discover.isConfigured || item.type != BaseItemKind.MOVIE && item.type != BaseItemKind.SERIES) return emptyList()
+        val title = com.finmax.data.SeerrItem(item.tmdb() ?: return emptyList(), com.finmax.data.mediaTypeOf(item.type), item.name.orEmpty(), "", null, null, null, null, 5)
+        return discover.similar(title).notIn(repo.tmdbIds().keys)
+    }
+
+    /** Something was watched or marked: brings the next episode, the seasons and the lists here up to date in place. */
+    fun sync() {
+        val it = (item.value as? Load.Ok)?.value ?: return
+        scope.launch {
+            when (it.type) {
+                BaseItemKind.SERIES -> {
+                    val was = nextUp?.seasonId
+                    runCatching { nextUp = repo.nextUp(1, seriesId = id).firstOrNull() }
+                    runCatching { seasons = repo.seasons(id) }
+                    // Moved on to the next season: open it. Otherwise stay with the one being looked at.
+                    val target = seasons.firstOrNull { s -> s.id == nextUp?.seasonId }.takeIf { nextUp?.seasonId != was }
+                        ?: seasons.firstOrNull { s -> s.id == season?.id } ?: seasons.firstOrNull() ?: return@launch
+                    if (target.id != season?.id) { selectSeason(target); return@launch }
+                    runCatching { repo.episodes(id, target.id) }.onSuccess { all -> if (season?.id == target.id) episodes = all }
+                }
+                BaseItemKind.BOX_SET -> runCatching { children = repo.collectionItems(id) }
+                BaseItemKind.PLAYLIST -> runCatching { children = repo.playlistItems(id) }
+                else -> Unit
+            }
+        }
     }
 
     fun selectSeason(s: BaseItemDto) {
         if (season?.id == s.id && episodes.isNotEmpty()) return
         season = s
+        seekingEpisodes = true
         scope.launch {
             val seriesId = (item.value as? Load.Ok)?.value?.id ?: return@launch
             episodes = runCatching { repo.episodes(seriesId, s.id) }.getOrDefault(emptyList())
+            seekingEpisodes = false
             runCatching { episodeRow.scrollToItem(episodes.indexOfFirst { it.id == nextUp?.id }.coerceAtLeast(0)) }
         }
     }
 
-    fun toggleFavorite() = scope.launch { runCatching { favorite = repo.setFavorite(id, !favorite) } }
+    fun toggleFavorite() = scope.launch { runCatching { repo.setFavorite(id, !favorite) } }
 
-    fun togglePlayed() = scope.launch {
-        runCatching { played = repo.setPlayed(id, !played) }
-        refresh() // progress, next up and season counts all change
-    }
+    fun togglePlayed() = scope.launch { runCatching { repo.setPlayed(id, !played) } }
 }
 
 /** How long the page must be left alone before it fades into the playing film. */
 private const val FILM_IDLE_MS = 5_000L
 
+/** The page's state; it starts loading with the first call. */
+internal fun com.finmax.ui.Entry.detailState(id: UUID) =
+    holders.getOrPut(DetailState::class.java.name) { DetailState(FinmaxApp.instance.repo, id) } as DetailState
+
 @Composable
 fun DetailScreen(id: UUID) {
     val repo = FinmaxApp.instance.repo
-    val state = entryState { DetailState(repo, id) }
+    val state = com.finmax.ui.LocalEntry.current.detailState(id)
+    SyncOnChange(state) { state.sync() }
     when (val l = state.item.value) {
-        Load.Loading -> Box(Modifier.fillMaxSize().background(Fm.Bg))
+        Load.Loading -> Box(Modifier.fillMaxSize().background(Fm.Bg)) { com.finmax.ui.components.TitleBones() }
         is Load.Failed -> ErrorPanel(l.message, { state.refresh() }, Modifier.padding(top = 80.dp))
-        is Load.Ok -> Detail(l.value, state, repo)
+        is Load.Ok -> Detail(l.value.live(), state, repo)
     }
 }
 
@@ -192,15 +242,14 @@ fun DetailScreen(id: UUID) {
 @Composable
 internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository) {
     val nav = LocalNav.current
-    var tracksOpen by remember { mutableStateOf(false) }
-    var playlistOpen by remember { mutableStateOf(false) }
-    var reportOpen by remember { mutableStateOf(false) }
-    val menuOpen = tracksOpen || playlistOpen || reportOpen
+    var menu by remember { mutableStateOf<DetailMenu?>(null) }
+    val menuOpen = menu != null
     val entry = com.finmax.ui.LocalEntry.current
     val scope = rememberCoroutineScope()
     /** Closes the open menu and gives the focus back to the button that opened it, not to Play. */
-    fun closeMenu(button: String) {
-        tracksOpen = false; playlistOpen = false; reportOpen = false
+    fun closeMenu() {
+        val button = if (menu == DetailMenu.TRACKS) "tracks" else "more"
+        menu = null
         scope.launch {
             delay(50) // the menu's focus falls to Play as it goes, which would be remembered instead
             entry.focusKey = button
@@ -211,17 +260,17 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
     val isPlaylist = item.type == BaseItemKind.PLAYLIST
     val isPlayable = item.type in setOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE, BaseItemKind.VIDEO, BaseItemKind.MUSIC_VIDEO)
     val playTarget = when {
-        isSeries -> state.nextUp ?: state.episodes.firstOrNull()
+        isSeries -> (state.nextUp ?: state.episodes.firstOrNull())?.live()
         // A playlist carries on with the first title not watched to the end.
-        isPlaylist -> state.children.firstOrNull { it.userData?.played != true } ?: state.children.firstOrNull()
+        isPlaylist -> (state.children.firstOrNull { com.finmax.data.LiveItems.of(it)?.played != true } ?: state.children.firstOrNull())?.live()
         else -> item.takeIf { isPlayable }
     }
     val playlistId = item.id.takeIf { isPlaylist }
     val cast = item.people.orEmpty().filter { it.type == PersonKind.ACTOR }.take(24)
 
     if (com.finmax.ui.Device.touch) {
-        Box(Modifier.fillMaxSize().popoverBlur(menuOpen)) { TouchDetail(item, state, repo, playTarget, cast, playlistId, menuOpen, onTracks = { tracksOpen = true }, onPlaylist = { playlistOpen = true }, onReport = { reportOpen = true }) }
-        DetailMenus(item, state, repo, tracksOpen, playlistOpen, reportOpen, ::closeMenu)
+        Box(Modifier.fillMaxSize().popoverBlur(menuOpen)) { TouchDetail(item, state, repo, playTarget, cast, playlistId, menuOpen, onMenu = { menu = it }) }
+        menu?.let { m -> DetailMenus(m, item, state, repo, playTarget, playlistId, { menu = it }, ::closeMenu) }
         return
     }
 
@@ -236,7 +285,9 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
         add("head")
         if (isSeries && state.seasons.isNotEmpty()) add("seasons")
         if (state.children.isNotEmpty()) add("children")
-        if (cast.isNotEmpty() || state.similar.isNotEmpty()) add("more")
+        if (state.seekingParts) add("parts")
+        if (cast.isNotEmpty() || state.similar.isNotEmpty() || state.seekingSimilar) add("more")
+        if (state.others.isNotEmpty() || state.seekingOthers) add("others")
     }
     fun Modifier.snapOnFocus(key: String) = onFocusChanged { f ->
         if (f.hasFocus) scope.launch { state.list.animateScrollToItem(keys.indexOf(key).coerceAtLeast(0)) }
@@ -263,7 +314,7 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
         scope.launch {
             while (true) {
                 // Only once the page is left alone, at the top, with nothing open.
-                while (System.currentTimeMillis() - lastKey < FILM_IDLE_MS || scrolled || tracksOpen || playlistOpen || reportOpen) delay(250)
+                while (System.currentTimeMillis() - lastKey < FILM_IDLE_MS || scrolled || menuOpen || nav.menu != null) delay(250)
                 try {
                     leave.animateTo(1f, androidx.compose.animation.core.tween(1200, easing = androidx.compose.animation.core.FastOutSlowInEasing))
                     break
@@ -284,7 +335,7 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
             false
         },
     ) {
-      Box(Modifier.fillMaxSize().popoverBlur(menuOpen, if (reportOpen) com.finmax.ui.components.ReportWidth else 380.dp)) {
+      Box(Modifier.fillMaxSize().popoverBlur(menuOpen, if (menu == DetailMenu.REPORT) com.finmax.ui.components.ReportWidth else 380.dp)) {
         GlassBackdrop(
             repo.backdrop(item), soft = repo.backdrop(item, 320), dim = dim * (1f - leave.value), clear = leave.value,
             live = true, frost = frost * (1f - leave.value),
@@ -311,13 +362,14 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
                     Spacer(Modifier.weight(1f))
                     TitleBlock(item, repo, cast.take(3).mapNotNull { it.name })
                     Spacer(Modifier.height(20.dp))
-                    com.finmax.ui.components.WrapRow {
-                        ActionButtons(item, state, playTarget, isSeries, isPlayable, playlistId, onTracks = { tracksOpen = true }, onPlaylist = { playlistOpen = true }, onReport = { reportOpen = true }, onEpisodes = {
+                    com.finmax.ui.components.WrapRow(Modifier.arrive("actions")) {
+                        ActionButtons(item, state, playTarget, isSeries, isPlayable, playlistId, onMenu = { menu = it }, onEpisodes = {
                             scope.launch { state.list.animateScrollToItem(1) }
                         })
                     }
                     NextEpisode(playTarget, isSeries)
                     playTarget?.progress?.let { p -> LeftToWatch(playTarget, p) }
+                    OnTheWayTo(item)
                     Spacer(Modifier.weight(0.6f))
                 }
             }
@@ -335,39 +387,48 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
                     }
                 }
             }
+            if (state.seekingParts) item(key = "parts") { PartsBones(isSeries) }
             // Cast and More like this share one screen (sized to fit with room below), so moving
             // between them never shifts the page.
-            if (cast.isNotEmpty() || state.similar.isNotEmpty()) {
+            if (cast.isNotEmpty() || state.similar.isNotEmpty() || state.seekingSimilar) {
                 item(key = "more") {
                     Section(Modifier.snapOnFocus("more").padding(top = 6.dp)) {
                         if (cast.isNotEmpty()) Cast(cast, repo) { nav.push(Route.Person(it)) }
+                        if (state.seekingSimilar) SkeletonRow(CardStyle.POSTER, 8, cardWidth = 116.dp)
                         if (state.similar.isNotEmpty()) {
                             SectionTitle("More like this")
-                            MediaRow("", state.similar, CardStyle.POSTER, "similar", onOpen = { nav.open(it) }, showTitle = false, cardWidth = 116.dp)
+                            MediaRow("", state.similar, CardStyle.POSTER, "similar", onOpen = { nav.open(it) }, showTitle = false, cardWidth = 116.dp, seeAll = moreLikeThis(item, state))
                         }
                     }
                 }
             }
+            if (state.others.isNotEmpty() || state.seekingOthers) item(key = "others") {
+                Section(Modifier.snapOnFocus("others").padding(top = 6.dp)) { if (state.seekingOthers) SkeletonRow(CardStyle.POSTER, 8, cardWidth = 116.dp) else MoreOnDiscover(item, state) }
+            }
         }
         }
       }
-        DetailMenus(item, state, repo, tracksOpen, playlistOpen, reportOpen, ::closeMenu)
+        menu?.let { m -> DetailMenus(m, item, state, repo, playTarget, playlistId, { menu = it }, ::closeMenu) }
     }
 }
 
+/** The panels a title's page opens over itself. */
+private enum class DetailMenu { TRACKS, MORE, PLAYLIST, REPORT }
+
 @Composable
-private fun DetailMenus(item: BaseItemDto, state: DetailState, repo: MediaRepository, tracks: Boolean, playlist: Boolean, report: Boolean, close: (String) -> Unit) {
-    if (tracks) {
-        BackHandler { close("tracks") }
-        TrackPicker(item, state, onDone = { close("tracks") })
-    }
-    if (playlist) {
-        BackHandler { close("playlist") }
-        PlaylistPicker(item, repo, onDone = { close("playlist") })
-    }
-    if (report) {
-        val file = item.mediaSources?.let { all -> all.firstOrNull { it.id == state.mediaSourceId } ?: all.firstOrNull() }
-        com.finmax.ui.components.ReportPanel(item, file?.path.takeIf { item.type != BaseItemKind.SERIES }, null, onClose = { close("report") })
+private fun DetailMenus(
+    open: DetailMenu, item: BaseItemDto, state: DetailState, repo: MediaRepository, playTarget: BaseItemDto?, playlistId: UUID?,
+    onMenu: (DetailMenu) -> Unit, close: () -> Unit,
+) {
+    if (open != DetailMenu.REPORT) BackHandler { close() }
+    when (open) {
+        DetailMenu.TRACKS -> TrackPicker(item, state, onDone = close)
+        DetailMenu.MORE -> MorePanel(item, state, repo, playTarget, playlistId, onMenu, close)
+        DetailMenu.PLAYLIST -> PlaylistPicker(item, repo, onDone = close)
+        DetailMenu.REPORT -> {
+            val file = item.mediaSources?.let { all -> all.firstOrNull { it.id == state.mediaSourceId } ?: all.firstOrNull() }
+            com.finmax.ui.components.ReportPanel(item, file?.path.takeIf { item.type != BaseItemKind.SERIES }, null, onClose = close)
+        }
     }
 }
 
@@ -386,9 +447,11 @@ private fun shouldStayQuiet(c: android.content.Context) = c.getSystemService(and
 @Composable
 private fun TouchDetail(
     item: BaseItemDto, state: DetailState, repo: MediaRepository, playTarget: BaseItemDto?, cast: List<org.jellyfin.sdk.model.api.BaseItemPerson>,
-    playlistId: UUID?, menuOpen: Boolean, onTracks: () -> Unit, onPlaylist: () -> Unit, onReport: () -> Unit,
+    playlistId: UUID?, menuOpen: Boolean, onMenu: (DetailMenu) -> Unit,
 ) {
     val nav = LocalNav.current
+    // The panels drawn over every page (rating, "Play on TV") count too, or the film goes full screen under them.
+    @Suppress("NAME_SHADOWING") val menuOpen = menuOpen || nav.menu != null || nav.send != null
     val isSeries = item.type == BaseItemKind.SERIES
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings by FinmaxApp.instance.settings.state.collectAsState()
@@ -428,31 +491,46 @@ private fun TouchDetail(
         ActionButtons(
             item, state, playTarget, isSeries,
             isPlayable = item.type in setOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE, BaseItemKind.VIDEO, BaseItemKind.MUSIC_VIDEO),
-            playlistId, onTracks, onPlaylist, onReport, onEpisodes = null, takeOver = ::takeOver,
+            playlistId, onMenu, onEpisodes = null, takeOver = ::takeOver,
         )
     }, head = { dock ->
         TitleBlock(item, repo, cast.take(3).mapNotNull { it.name }) {
             dock.Gap()
             NextEpisode(playTarget, isSeries)
             playTarget?.progress?.let { p -> LeftToWatch(playTarget, p) }
+            OnTheWayTo(item)
         }
     }) {
         if (isSeries && state.seasons.isNotEmpty()) item(key = "seasons") { Column { Episodes(state) } }
         if (state.children.isNotEmpty()) item(key = "children") { Column { Children(item, state) } }
+        if (state.seekingParts) item(key = "parts") { PartsBones(isSeries) }
         if (cast.isNotEmpty()) item(key = "cast") { Column { Cast(cast, repo) { nav.push(Route.Person(it)) } } }
         if (state.similar.isNotEmpty()) item(key = "similar") {
             Column {
-                SectionTitle("More like this")
-                MediaRow("", state.similar, CardStyle.POSTER, "similar", onOpen = { nav.open(it) }, showTitle = false)
+                MediaRow("More like this", state.similar, CardStyle.POSTER, "similar", onOpen = { nav.open(it) }, seeAll = moreLikeThis(item, state))
             }
         }
+        if (state.others.isNotEmpty()) item(key = "others") { Column { MoreOnDiscover(item, state) } }
+        if (state.seekingSimilar || state.seekingOthers) item(key = "wait") { SkeletonRow(CardStyle.POSTER, 10) }
     }
+}
+
+/** Episodes, or what a collection or playlist holds, on their way. */
+@Composable
+private fun PartsBones(isSeries: Boolean) = SkeletonRow(if (isSeries) CardStyle.LANDSCAPE else CardStyle.POSTER, 6)
+
+/** A new copy, or more seasons, that HolyArrs is getting for this title. */
+@Composable
+private fun OnTheWayTo(item: BaseItemDto) {
+    val id = item.tmdb() ?: return
+    if (item.type != BaseItemKind.MOVIE && item.type != BaseItemKind.SERIES) return
+    com.finmax.ui.components.ArrivalLines(FinmaxApp.instance.arrivals.of("${com.finmax.data.mediaTypeOf(item.type)}/$id"))
 }
 
 @Composable
 private fun LeftToWatch(target: BaseItemDto, p: Float) {
     val resumeTicks = target.userData?.playbackPositionTicks ?: 0
-    Row(Modifier.padding(top = 16.dp).width(340.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.arrive("left").padding(top = 16.dp).width(340.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).clip(CircleShape)) { ProgressStripe(p) }
         val left = ((target.runTimeTicks ?: 0) - resumeTicks) / 10_000
         Text("  ${formatRuntime(left)} left", style = MaterialTheme.typography.labelMedium, color = Fm.TextDim)
@@ -478,13 +556,15 @@ private fun Episodes(state: DetailState) {
             )
         }
     }
+    val lines = descriptionLines(state.episodes)
     LazyRow(
         state = state.episodeRow,
         contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(Fm.CardGap + 4.dp),
         modifier = Modifier.focusRestorer(),
     ) {
-        items(state.episodes, key = { it.id }) { ep -> EpisodeCard(ep) { nav.push(Route.Detail(ep.id)) } }
+        if (state.episodes.isEmpty() && state.seekingEpisodes) items(5) { Bone(Modifier.width(EpisodeWidth).aspectRatio(16f / 9f), com.finmax.ui.components.CardShape) }
+        items(state.episodes, key = { it.id }) { ep -> EpisodeCard(ep, lines) { nav.push(Route.Detail(ep.id)) } }
     }
 }
 
@@ -504,13 +584,34 @@ private fun Children(item: BaseItemDto, state: DetailState) {
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun Cast(cast: List<org.jellyfin.sdk.model.api.BaseItemPerson>, repo: MediaRepository, onOpen: (UUID) -> Unit) {
-    SectionTitle("Cast")
+    val nav = LocalNav.current
+    val all = { nav.push(Route.Cast(cast)) }.takeIf { cast.size > 9 }
+    SectionTitle("Cast", onOpen = all)
     LazyRow(
         contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
         modifier = Modifier.focusRestorer(),
     ) {
-        items(cast, key = { it.id.toString() + it.role }) { p -> PersonCard(p, repo) { onOpen(p.id) } }
+        items(cast, key = { it.id.toString() + it.role }) { p -> PersonCard(p, repo, Modifier.focusMemory("p/${p.id}/${p.role}")) { onOpen(p.id) } }
+        if (all != null && !com.finmax.ui.Device.touch) item(key = "all") { com.finmax.ui.components.SeeAllCard(all, Modifier.focusMemory("cast/all").width(92.dp).aspectRatio(2f / 3f)) }
+    }
+}
+
+private fun moreLikeThis(item: BaseItemDto, state: DetailState) = Route.Titles("More like ${item.name}", "similar/${item.id}", false, state.similar)
+
+@Composable
+private fun MoreOnDiscover(item: BaseItemDto, state: DetailState) =
+    com.finmax.ui.discover.SeerrRow("More like this on Discover", state.others, "others", "More like ${item.name}")
+
+/** The whole cast as a page. */
+@Composable
+fun CastScreen(people: List<org.jellyfin.sdk.model.api.BaseItemPerson>) {
+    val nav = LocalNav.current
+    val repo = FinmaxApp.instance.repo
+    com.finmax.ui.library.GridPage("Cast", 104.dp, com.finmax.ui.entryState { androidx.compose.foundation.lazy.grid.LazyGridState() }) {
+        items(people.size, key = { people[it].id.toString() + people[it].role }) { i ->
+            PersonCard(people[i], repo, Modifier.focusMemory("p/${people[i].id}/${people[i].role}", initial = i == 0)) { nav.push(Route.Person(people[i].id)) }
+        }
     }
 }
 
@@ -544,6 +645,7 @@ private fun Header(item: BaseItemDto, modifier: Modifier = Modifier) {
 
 @Composable
 private fun TitleBlock(item: BaseItemDto, repo: MediaRepository, starring: List<String>, actions: (@Composable () -> Unit)? = null) {
+    val narrow = com.finmax.ui.Device.narrow
     val logo = remember(item.id) { if (item.type == BaseItemKind.EPISODE) null else repo.logo(item) }
     Column(Modifier.width(if (com.finmax.ui.Device.touch) 760.dp else 600.dp)) {
         if (item.type == BaseItemKind.EPISODE) {
@@ -557,18 +659,26 @@ private fun TitleBlock(item: BaseItemDto, repo: MediaRepository, starring: List<
         }
         // Capitals leave room under the text that a logo doesn't, so a text title sits closer.
         Spacer(Modifier.height(if (logo != null) 14.dp else 4.dp))
+        val tags = listOfNotNull(item.officialRating) + techBadges(item)
+        // On a phone several would spill over one by one: there they have a line of their own. One alone stays up here.
+        val own = narrow && tags.size > 1
         com.finmax.ui.components.WrapRow(Modifier.arrive("rating"), lineGap = 8.dp) {
-            RatingLine(item, ends = endsAt(item))
-            techBadges(item).forEach { Badge(it) }
+            val alone = tags.singleOrNull().takeIf { narrow }
+            if (alone != null) com.finmax.ui.components.WithTag(alone) { RatingLine(item, ends = endsAt(item), tag = null) }
+            else RatingLine(item, ends = endsAt(item), tag = item.officialRating.takeIf { !narrow })
+            if (!narrow) techBadges(item).forEach { Badge(it) }
+        }
+        if (own) {
+            com.finmax.ui.components.WrapRow(Modifier.arrive("tags").padding(top = 10.dp), gap = 8.dp, lineGap = 8.dp) { tags.forEach { Badge(it) } }
         }
         if (actions != null) Column(Modifier.padding(top = 18.dp, bottom = 6.dp)) { actions() }
         item.taglines?.firstOrNull()?.let {
             Text(it, style = MaterialTheme.typography.titleMedium, color = Fm.Text, modifier = Modifier.arrive("tagline").padding(top = 12.dp))
         }
-        Text(
-            item.overview ?: "", style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
+        item.overview?.takeIf { it.isNotBlank() }?.let { Text(
+            it, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
             maxLines = if (com.finmax.ui.Device.touch) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.arrive("overview").padding(top = 6.dp).width(560.dp),
-        )
+        ) }
         Facts(item, starring, Modifier.arrive("facts").padding(top = 14.dp))
     }
 }
@@ -627,7 +737,7 @@ private fun NextEpisode(target: BaseItemDto?, isSeries: Boolean) {
     if (!isSeries || target == null || settings.playStyle != com.finmax.data.PlayStyle.ROUND) return
     Text(
         listOfNotNull(target.episodeLabel(), target.name).joinToString("  ·  "), style = MaterialTheme.typography.titleSmall,
-        color = Fm.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 12.dp),
+        color = Fm.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.arrive("next").padding(top = 12.dp),
     )
 }
 
@@ -640,9 +750,7 @@ private fun ActionButtons(
     isSeries: Boolean,
     isPlayable: Boolean,
     playlistId: UUID?,
-    onTracks: () -> Unit,
-    onPlaylist: () -> Unit,
-    onReport: () -> Unit,
+    onMenu: (DetailMenu) -> Unit,
     onEpisodes: (() -> Unit)?,
     /** The film already plays on this page: hands it to the player and gives its position. */
     takeOver: () -> Long? = { null },
@@ -650,6 +758,7 @@ private fun ActionButtons(
     val nav = LocalNav.current
     val resumeTicks = playTarget?.userData?.playbackPositionTicks ?: 0
     val text = Modifier.layoutId(DockId.TEXT)
+    val narrow = com.finmax.ui.Device.narrow
     if (playTarget != null) {
         val label = buildString {
             append(if (resumeTicks > 0) "Resume" else "Play")
@@ -662,21 +771,25 @@ private fun ActionButtons(
             com.finmax.ui.components.PlayButton(label, play, Modifier.layoutId(DockId.ON_PAGE).focusMemory("play", initial = true))
             if (com.finmax.ui.Device.touch) IconButton(Ic.Play, label, play, Modifier.layoutId(DockId.IN_BAR), primary = true)
         }
-        if (resumeTicks > 0) {
+        if (resumeTicks > 0 && !narrow) {
             GhostButton("From start", {
                 nav.push(Route.Player(playTarget.id, true, state.mediaSourceId, state.audioIndex, state.subtitleIndex, playlistId = playlistId))
             }, icon = Ic.Replay, modifier = text.focusMemory("fromstart"))
         }
     }
-    state.trailer?.let { t ->
+    state.trailer?.takeIf { !narrow }?.let { t ->
         GhostButton("Trailer", { nav.push(Route.Player(t.id, fromStart = true)) }, icon = Ic.Play, modifier = text.focusMemory("trailer"))
     }
     if (onEpisodes != null && isSeries && state.seasons.isNotEmpty()) GhostButton("Episodes", onEpisodes, text, arrow = true)
-    if (item.type == BaseItemKind.EPISODE && item.seriesId != null) {
+    if (!narrow && item.type == BaseItemKind.EPISODE && item.seriesId != null) {
         GhostButton("Series", { nav.push(Route.Detail(item.seriesId!!)) }, text, arrow = true)
     }
-    if (isPlayable) IconButton(Ic.Subtitles, "Audio & Subtitles", onTracks, Modifier.focusMemory("tracks"))
-    if (isPlayable) IconButton(Ic.ListPlus, "Add to playlist", onPlaylist, Modifier.focusMemory("playlist"))
+    val settings by FinmaxApp.instance.settings.state.collectAsState()
+    if (com.finmax.ui.Device.touch && playTarget != null && settings.together) IconButton(Ic.Remote, "Play on TV", {
+        nav.send = com.finmax.ui.remote.SendTo(playTarget.id, { null }, state.mediaSourceId, state.audioIndex, state.subtitleIndex) { nav.push(Route.Remote) }
+    })
+    // Play with its label needs the width of two round buttons.
+    if (isPlayable && !tight()) IconButton(Ic.Subtitles, "Audio & Subtitles", { onMenu(DetailMenu.TRACKS) }, Modifier.focusMemory("tracks"))
     IconButton(
         if (state.favorite) Ic.Check else Ic.Add,
         if (state.favorite) "In My List" else "Add to My List",
@@ -684,14 +797,49 @@ private fun ActionButtons(
         Modifier.focusMemory("fav"),
         active = state.favorite,
     )
-    if (item.type != BaseItemKind.BOX_SET) {
+    if (!narrow && item.type != BaseItemKind.BOX_SET) {
         IconButton(
             Ic.DoneAll, if (state.played) "Watched" else "Mark watched", { state.togglePlayed() },
             Modifier.focusMemory("played"), active = state.played,
         )
     }
-    if (item.type in setOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE, BaseItemKind.SERIES) && FinmaxApp.instance.holyArrs.client.isSignedIn) {
-        IconButton(Ic.Flag, "Report a problem", onReport, Modifier.focusMemory("report"))
+    if (isPlayable || isSeries || narrow && item.type != BaseItemKind.BOX_SET) IconButton(Ic.More, "More", { onMenu(DetailMenu.MORE) }, Modifier.focusMemory("more"))
+}
+
+@Composable
+private fun tight() = com.finmax.ui.Device.narrow && !com.finmax.ui.components.roundPlay()
+
+/** What the button row leaves out: on a phone also what has a button of its own elsewhere. */
+@Composable
+private fun MorePanel(item: BaseItemDto, state: DetailState, repo: MediaRepository, playTarget: BaseItemDto?, playlistId: UUID?, onMenu: (DetailMenu) -> Unit, close: () -> Unit) {
+    val nav = LocalNav.current
+    val app = FinmaxApp.instance
+    val wide = Modifier.fillMaxWidth()
+    val isPlayable = item.type in setOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE, BaseItemKind.VIDEO, BaseItemKind.MUSIC_VIDEO)
+    val isSeries = item.type == BaseItemKind.SERIES
+    fun act(block: () -> Unit) { close(); block() }
+    com.finmax.ui.components.Popover("More", 380.dp) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(if (com.finmax.ui.Device.touch) 2.dp else 6.dp)) {
+            if (com.finmax.ui.Device.narrow) {
+                if (playTarget != null && (playTarget.userData?.playbackPositionTicks ?: 0) > 0) PopoverItem("Play from the beginning", {
+                    act { nav.push(Route.Player(playTarget.id, true, state.mediaSourceId, state.audioIndex, state.subtitleIndex, playlistId = playlistId)) }
+                }, wide, icon = Ic.Replay)
+                state.trailer?.let { t -> PopoverItem("Trailer", { act { nav.push(Route.Player(t.id, fromStart = true)) } }, wide, icon = Ic.Clapperboard) }
+                item.seriesId?.takeIf { item.type == BaseItemKind.EPISODE }?.let { s -> PopoverItem("Go to the show", { act { nav.push(Route.Detail(s)) } }, wide, icon = Ic.Tv) }
+                PopoverItem(if (state.played) "Mark as not watched" else "Mark as watched", { act { state.togglePlayed() } }, wide, icon = Ic.DoneAll)
+            }
+            if (isPlayable && tight()) PopoverItem("Audio & Subtitles", { onMenu(DetailMenu.TRACKS) }, wide, icon = Ic.Subtitles)
+            if (isPlayable) PopoverItem("Add to playlist", { onMenu(DetailMenu.PLAYLIST) }, wide, icon = Ic.ListPlus)
+            if (isPlayable || isSeries) {
+                val likes = item.live().userData?.likes
+                fun rate(v: Boolean) = act { app.appScope.launch { runCatching { repo.setLikes(item.id, v.takeIf { likes != v }) } } }
+                PopoverItem("I like this", { rate(true) }, wide, icon = Ic.ThumbsUp, primary = likes == true)
+                PopoverItem("Not for me", { rate(false) }, wide, icon = Ic.ThumbsDown, primary = likes == false)
+            }
+            if (item.type in setOf(BaseItemKind.MOVIE, BaseItemKind.EPISODE, BaseItemKind.SERIES) && app.holyArrs.client.isSignedIn) {
+                PopoverItem("Report a problem", { onMenu(DetailMenu.REPORT) }, wide, icon = Ic.Flag)
+            }
+        }
     }
 }
 
@@ -724,9 +872,9 @@ private fun SeasonTab(label: String, selected: Boolean, onClick: () -> Unit, mod
 }
 
 @Composable
-private fun PersonCard(p: org.jellyfin.sdk.model.api.BaseItemPerson, repo: MediaRepository, onClick: () -> Unit) {
+private fun PersonCard(p: org.jellyfin.sdk.model.api.BaseItemPerson, repo: MediaRepository, focus: Modifier = Modifier, onClick: () -> Unit) {
     Column(Modifier.arrive(p.id).width(92.dp)) {
-        FocusTile(onClick = onClick, modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
+        FocusTile(onClick = onClick, modifier = focus.fillMaxWidth().aspectRatio(2f / 3f)) {
             repo.personImage(p.id, p.primaryImageTag)?.let { AsyncImage(it, p.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
                 ?: Text(p.name?.take(1) ?: "", style = MaterialTheme.typography.displaySmall, color = Fm.TextFaint, modifier = Modifier.align(Alignment.Center))
         }
@@ -735,9 +883,31 @@ private fun PersonCard(p: org.jellyfin.sdk.model.api.BaseItemPerson, repo: Media
     }
 }
 
+private val EpisodeWidth get() = if (com.finmax.ui.Device.narrow) 250.dp else 290.dp
+
+/**
+ * How many lines the longest description of these episodes takes, three at most. Every card keeps that much:
+ * cards of different heights would move everything below while the row is swiped.
+ */
 @Composable
-private fun EpisodeCard(ep: BaseItemDto, onClick: () -> Unit) {
-    val width = if (com.finmax.ui.Device.narrow) 250.dp else 290.dp
+private fun descriptionLines(episodes: List<BaseItemDto>): Int {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer(0)
+    val style = MaterialTheme.typography.bodySmall
+    val width = with(androidx.compose.ui.platform.LocalDensity.current) { EpisodeWidth.roundToPx() }
+    return remember(episodes, style, width) {
+        var most = 0
+        for (e in episodes) {
+            val text = e.overview?.takeIf { it.isNotBlank() } ?: continue
+            most = maxOf(most, measurer.measure(text, style, maxLines = 3, constraints = androidx.compose.ui.unit.Constraints(maxWidth = width)).lineCount)
+            if (most == 3) break
+        }
+        most
+    }
+}
+
+@Composable
+private fun EpisodeCard(ep: BaseItemDto, lines: Int, onClick: () -> Unit) {
+    val width = EpisodeWidth
     Column(Modifier.width(width)) {
         MediaCard(ep, CardStyle.LANDSCAPE, onClick = onClick, width = width, overlayText = false, modifier = Modifier.focusMemory("ep/${ep.id}"))
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -748,7 +918,7 @@ private fun EpisodeCard(ep: BaseItemDto, onClick: () -> Unit) {
             listOfNotNull(ep.runTimeTicks?.let { formatRuntime(it / 10_000) }, ep.premiereDate?.format(longDate)).joinToString("  ·  "),
             style = MaterialTheme.typography.labelMedium, color = Fm.TextFaint, modifier = Modifier.padding(top = 2.dp),
         )
-        Text(ep.overview ?: "", style = MaterialTheme.typography.bodySmall, color = Fm.TextDim, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+        if (lines > 0) Text(ep.overview ?: "", style = MaterialTheme.typography.bodySmall, color = Fm.TextDim, minLines = lines, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -774,7 +944,7 @@ private fun TrackPicker(item: BaseItemDto, state: DetailState, onDone: () -> Uni
             if (sources.size > 1) {
                 item { Label("Version") }
                 items(sources, key = { "v" + it.id }) { s ->
-                    com.finmax.ui.components.PopoverItem(s.name ?: s.id ?: "", {
+                    PopoverItem(s.name ?: s.id ?: "", {
                         state.mediaSourceId = s.id
                         state.audioIndex = null
                         state.subtitleIndex = null
@@ -784,16 +954,16 @@ private fun TrackPicker(item: BaseItemDto, state: DetailState, onDone: () -> Uni
             item { Label("Audio") }
             items(streams.filter { it.type == MediaStreamType.AUDIO }, key = { "a" + it.index }) { s ->
                 val selected = (state.audioIndex ?: source?.defaultAudioStreamIndex) == s.index
-                com.finmax.ui.components.PopoverItem(s.displayTitle ?: s.language ?: "Track ${s.index}", { state.audioIndex = s.index }, primary = selected,
+                PopoverItem(s.displayTitle ?: s.language ?: "Track ${s.index}", { state.audioIndex = s.index }, primary = selected,
                     modifier = Modifier.fillMaxWidth().focusMemory("pa/${s.index}", initial = selected))
             }
             item { Label("Subtitles") }
             item(key = "soff") {
-                com.finmax.ui.components.PopoverItem("Off", { state.subtitleIndex = -1 }, primary = state.subtitleIndex == -1, modifier = Modifier.fillMaxWidth())
+                PopoverItem("Off", { state.subtitleIndex = -1 }, primary = state.subtitleIndex == -1, modifier = Modifier.fillMaxWidth())
             }
             items(streams.filter { it.type == MediaStreamType.SUBTITLE }, key = { "s" + it.index }) { s ->
                 val selected = (state.subtitleIndex ?: source?.defaultSubtitleStreamIndex) == s.index
-                com.finmax.ui.components.PopoverItem(
+                PopoverItem(
                     listOfNotNull(s.displayTitle ?: s.language, "external".takeIf { s.isExternal }).joinToString(" · "),
                     { state.subtitleIndex = s.index }, primary = selected, modifier = Modifier.fillMaxWidth(),
                 )
@@ -822,8 +992,9 @@ private fun PlaylistPicker(item: BaseItemDto, repo: MediaRepository, onDone: () 
     fun create() { if (name.isNotBlank()) run { repo.createPlaylist(name.trim(), item.id) } }
     SidePanel("Add to playlist", width = 380.dp) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (lists == null) items(3) { Bone(Modifier.fillMaxWidth().height(44.dp), CircleShape) }
             items(lists.orEmpty(), key = { it.id }) { p ->
-                com.finmax.ui.components.PopoverItem(
+                PopoverItem(
                     p.name ?: "Playlist", { run { repo.addToPlaylist(p.id, item.id) } },
                     modifier = Modifier.fillMaxWidth().focusMemory("pl/${p.id}", initial = p == lists?.firstOrNull()),
                 )

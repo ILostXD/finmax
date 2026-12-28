@@ -167,7 +167,7 @@ class MpvPlayer(context: Context, authHeader: String) : SimpleBasePlayer(Looper.
             COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, COMMAND_SEEK_BACK, COMMAND_SEEK_FORWARD, COMMAND_SEEK_TO_DEFAULT_POSITION,
             COMMAND_SET_SPEED_AND_PITCH, COMMAND_SET_MEDIA_ITEM, COMMAND_CHANGE_MEDIA_ITEMS,
             COMMAND_GET_CURRENT_MEDIA_ITEM, COMMAND_GET_TIMELINE, COMMAND_GET_TRACKS, COMMAND_SET_TRACK_SELECTION_PARAMETERS,
-            COMMAND_SET_VIDEO_SURFACE, COMMAND_GET_METADATA,
+            COMMAND_SET_VIDEO_SURFACE, COMMAND_GET_METADATA, COMMAND_GET_VOLUME, COMMAND_SET_VOLUME,
         ).build()
         val state = when {
             item == null || !prepared -> STATE_IDLE
@@ -187,6 +187,7 @@ class MpvPlayer(context: Context, authHeader: String) : SimpleBasePlayer(Looper.
             .setPlayerError(error)
             .setIsLoading(state == STATE_BUFFERING)
             .setPlaybackParameters(PlaybackParameters(speed))
+            .setVolume(loudness)
             .setTrackSelectionParameters(params)
             .setVideoSize(videoSize)
             .setSeekBackIncrementMs(10_000)
@@ -251,6 +252,14 @@ class MpvPlayer(context: Context, authHeader: String) : SimpleBasePlayer(Looper.
         eof = false
         seeking = true
         if (loaded) mpv.command(arrayOf("seek", (to / 1000.0).toString(), "absolute")) else startMs = to
+        return done()
+    }
+
+    private var loudness = 1f
+
+    override fun handleSetVolume(volume: Float, volumeOperationType: Int): ListenableFuture<*> {
+        loudness = volume
+        mpv.setPropertyDouble("volume", volume * 100.0)
         return done()
     }
 

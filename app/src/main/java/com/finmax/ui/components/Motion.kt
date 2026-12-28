@@ -1,5 +1,6 @@
 package com.finmax.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.Animatable
@@ -8,6 +9,11 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.stopScroll
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -18,7 +24,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -41,17 +49,80 @@ import com.finmax.ui.Device
 import com.finmax.ui.Entry
 import com.finmax.ui.LocalEntry
 import com.finmax.ui.Move
+import com.finmax.ui.Route
 import com.finmax.ui.Navigator
+import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Small things answering a finger or the focus: a visible overshoot, over quickly. */
-fun <T> popSpring(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.5f, stiffness = 600f)
+/**
+ * Small things answering a finger or the focus: a visible overshoot, over quickly. With a remote the focus
+ * moves several times a second, so there it lands almost at once and hardly swings.
+ */
+fun <T> popSpring(): FiniteAnimationSpec<T> =
+    if (Device.touch) spring(dampingRatio = 0.5f, stiffness = 600f) else spring(dampingRatio = 0.8f, stiffness = 1100f)
 
 /** Things gliding to a new place: a hint of overshoot. */
-fun <T> glideSpring(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.76f, stiffness = 420f)
+fun <T> glideSpring(): FiniteAnimationSpec<T> =
+    if (Device.touch) spring(dampingRatio = 0.76f, stiffness = 420f) else spring(dampingRatio = 0.92f, stiffness = 600f)
+
+/** How long a held arrow key waits between two steps: fast, but every step is still seen. */
+const val HeldStepMs = 90L
+const val HeldRowMs = 150L
+
+/** ... and for paging a carousel. */
+internal const val HeldSlideMs = 350L
+
+/**
+ * For a page of rows: the ones a screen above and below stay built, so a step up or down only moves what
+ * is there. Building the next row during the glide held up its first frames, which cover most of the way.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun rowsListState() = LazyListState(cacheWindow = LazyLayoutCacheWindow(aheadFraction = 1f, behindFraction = 1f))
+
+/** Dims a row by laying the page's plain background over it: fading it needs an extra layer the size of the row on every frame. */
+fun Modifier.dimmed(lit: () -> Float) = drawWithContent {
+    drawContent()
+    val shade = 1f - lit()
+    if (shade > 0f) drawRect(Fm.Bg, alpha = shade)
+}
+
+/**
+ * Moves a list of rows so that one of them is at the top. Every frame aims at where that row is now, so a
+ * row changing height on the way can't make it overshoot, and a new target carries on at the speed the
+ * list already has: pressing Down three times is one movement, not three starts.
+ */
+class RowGlide(private val list: LazyListState) {
+    private var speed = 0f // px per second towards the end of the list
+    private var speedAt = 0L
+
+    suspend fun to(index: Int) {
+        fun offsetOf() = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.offset?.toFloat()
+        if (offsetOf() == null && index == list.firstVisibleItemIndex - 1) {
+            // A 1 px scroll can be applied without a new layout pass, so the row above only joins the
+            // visible items on the next frame. Checking before that made every other Up jump instead of glide.
+            list.scroll { scrollBy(-1f) }
+            withFrameNanos { }
+        }
+        val way = offsetOf() ?: return list.animateScrollToItem(index)
+        // Already there; one on its way to another row would still take the list along.
+        if (kotlin.math.abs(way) < 1f) return list.stopScroll()
+        val carried = if (SystemClock.uptimeMillis() - speedAt < 100) speed / way else 0f
+        var done = 0f
+        list.scroll {
+            animate(0f, 1f, carried.coerceIn(0f, 12f), spring(1f, 480f, 0.001f)) { p, v ->
+                val left = offsetOf() ?: 0f
+                speed = way * v
+                speedAt = SystemClock.uptimeMillis()
+                scrollBy(if (p >= 1f || done >= 0.999f) left else left * (p - done) / (1f - done))
+                done = p
+            }
+        }
+        speed = 0f
+    }
+}
 
 /**
  * Rises into place the first time it shows on this page. Things that appear together follow each other
@@ -98,6 +169,7 @@ fun AnimatedContentScope.pageShift(nav: Navigator, progress: Float, width: Float
 fun GraphicsLayerScope.pageLook(nav: Navigator, entry: Entry, entering: Boolean, p: Float, shift: Float) {
     val seen = p.coerceIn(0f, 1f)
     when {
+        entry.route is Route.Player -> Unit // stays put under the other page
         nav.move == Move.TAB_LEFT || nav.move == Move.TAB_RIGHT -> { alpha = seen; translationX = shift }
         nav.move == Move.FADE || !Device.touch -> alpha = seen
         // Only the upper of the two pages travels.

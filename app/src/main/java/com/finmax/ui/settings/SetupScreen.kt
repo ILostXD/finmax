@@ -1,5 +1,6 @@
 package com.finmax.ui.settings
 
+import com.finmax.data.tabBarHere
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
@@ -72,7 +73,7 @@ private val pages = listOf(
         ToggleRow("Choose a profile when finmax opens", "Off: straight to the last profile", st.askProfile) { set { it.copy(askProfile = !it.askProfile) } }
         ToggleRow("Video sound", "When a film starts playing on its page", st.detailVideoSound) { set { it.copy(detailVideoSound = !it.detailVideoSound) } }
         ChoiceRow("Play button", st.playStyle.about, st.playStyle.label) { set { it.copy(playStyle = PlayStyle.entries.after(it.playStyle)) } }
-        if (Device.bottomTabs) ChoiceRow("Tab bar", st.tabBar.about, st.tabBar.label) { set { it.copy(tabBar = TabBar.entries.after(it.tabBar)) } }
+        ChoiceRow("Tab bar", tabBarHere(st).about, tabBarHere(st).label) { set { it.copy(tabBar = com.finmax.data.tabBars.after(it.tabBar)) } }
         if (!Device.touch) ChoiceRow("Featured title text", "Where the big title sits at the top of Home", if (st.heroRight) "Right" else "Left") { set { it.copy(heroRight = !it.heroRight) } }
     },
 )

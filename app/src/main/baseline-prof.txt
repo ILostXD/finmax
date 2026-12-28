@@ -1,0 +1,21 @@
+# What Android compiles when finmax is installed. Without this a fresh install or update runs interpreted
+# until the TV has been idle for a night (measured on the Chromecast: 44 % late frames instead of 10 %).
+HSPLcom/finmax/**->**(**)**
+HSPLandroidx/compose/**->**(**)**
+HSPLandroidx/tv/**->**(**)**
+HSPLandroidx/collection/**->**(**)**
+HSPLandroidx/lifecycle/**->**(**)**
+HSPLandroidx/activity/**->**(**)**
+HSPLandroidx/media3/**->**(**)**
+HSPLcoil3/**->**(**)**
+HSPLkotlin/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**
+HSPLkotlinx/serialization/**->**(**)**
+HSPLokhttp3/**->**(**)**
+HSPLokio/**->**(**)**
+HSPLorg/jellyfin/sdk/**->**(**)**
+Lcom/finmax/**;
+Landroidx/compose/**;
+Landroidx/tv/**;
+Lcoil3/**;
+Lkotlinx/coroutines/**;

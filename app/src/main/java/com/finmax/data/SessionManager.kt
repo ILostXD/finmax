@@ -151,6 +151,7 @@ class SessionManager(context: Context, val jellyfin: Jellyfin, private val secur
 
     fun activate(user: SavedUser) {
         val server = servers.first { it.id == user.serverId }
+        LiveItems.clear()
         _session.value = Session(server, user, apiFor(server.url, user.token), jellyfin)
         _choosing.value = false
         prefs.edit().putString("activeServer", server.id).putString("activeUser", user.userId).apply()

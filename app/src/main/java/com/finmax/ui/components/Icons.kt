@@ -1,6 +1,8 @@
 package com.finmax.ui.components
 
 import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -71,5 +73,20 @@ object Ic {
     val VolumeOff: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_volume_off)
     val Clock: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_clock)
     val Hourglass: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_hourglass)
+    val ThumbsUp: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_thumbs_up)
+    val ThumbsDown: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_thumbs_down)
+    val History: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_history)
+    val Grid: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_layout_grid)
+    val ListRemove: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_list_x)
+    val Remote: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_tv_minimal_play)
+    val Power: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_power)
+    val Phone: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_smartphone)
+    val VolumeDown: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_volume_1)
+    val Float: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_picture_in_picture_2)
+    val Chart: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_chart_column)
+    val More: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_ellipsis)
+    val PanelTop: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_panel_top)
+    val Left: ImageVector get() = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.KeyboardArrowLeft
+    val Right: ImageVector get() = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.KeyboardArrowRight
     val BadgeCheck: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_badge_check)
 }

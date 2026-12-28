@@ -66,6 +66,11 @@ class Dock(private val list: LazyListState, private val stretch: Stretch) {
     private val onPage = moves.map { derivedStateOf { it.value <= 0.002f } }
     private val inBar = moves.map { derivedStateOf { it.value >= 0.998f } }
 
+    /** How far each button has risen into the page as it opened. */
+    private val come = List(moves.size) { Animatable(0f) }
+    /** When the row's turn comes among the page's parts; null once it is there. */
+    private var turn by mutableStateOf<Long?>(if (docked) null else -1L)
+
     /** Where the buttons' place on the page is now, from the top of the screen. */
     private fun pageY() = when {
         list.firstVisibleItemIndex > 0 -> -1e5f
@@ -73,10 +78,12 @@ class Dock(private val list: LazyListState, private val stretch: Stretch) {
     }
 
     @Composable
-    fun Gap() = Spacer(
-        Modifier.fillMaxWidth().height(with(LocalDensity.current) { rows.toDp() })
-            .onGloballyPositioned { c -> head?.takeIf { it.isAttached }?.let { at = it.localPositionOf(c, Offset.Zero) } },
-    )
+    fun Gap() {
+        val entry = com.finmax.ui.LocalEntry.current
+        remember { turn = entry.arrival("buttons") }
+        Spacer(Modifier.fillMaxWidth().height(with(LocalDensity.current) { rows.toDp() })
+            .onGloballyPositioned { c -> head?.takeIf { it.isAttached }?.let { at = it.localPositionOf(c, Offset.Zero) } })
+    }
 
     @Composable
     fun Buttons(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -86,6 +93,12 @@ class Dock(private val list: LazyListState, private val stretch: Stretch) {
             val near = with(density) { top + (44 + 40).dp.toPx() }
             val away = near + with(density) { 20.dp.toPx() } // so it can't flicker at the edge
             snapshotFlow { pageY() }.collect { y -> if (y != null) docked = if (docked) y < away else y < near }
+        }
+        LaunchedEffect(turn) {
+            val wait = turn ?: return@LaunchedEffect
+            if (wait < 0) return@LaunchedEffect
+            delay(wait)
+            come.forEachIndexed { i, c -> launch { delay(i * 35L); c.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 300f)) } }
         }
         LaunchedEffect(docked) {
             moves.forEachIndexed { i, m ->
@@ -155,6 +168,11 @@ class Dock(private val list: LazyListState, private val stretch: Stretch) {
                         translationY = lerp(from, top + (44.dp.toPx() - size) / 2f, t)
                         val seen = t.coerceIn(0f, 1f)
                         alpha = when { now == null -> 0f; i == twin -> seen; leaves -> (1f - 2f * seen).coerceAtLeast(0f); else -> 1f }
+                        if (turn != null && t < 1f) {
+                            val c = come[n].value
+                            alpha *= (c * 1.6f).coerceIn(0f, 1f)
+                            translationY += (1f - c) * (1f - seen) * 28.dp.toPx()
+                        }
                     }
                 }
             }

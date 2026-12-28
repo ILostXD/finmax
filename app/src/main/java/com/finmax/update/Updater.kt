@@ -16,7 +16,11 @@ import okhttp3.Request
 import org.json.JSONObject
 
 /** A newer build published as a GitHub release. */
-data class Release(val versionName: String, val apkUrl: String, val notes: String)
+data class Release(
+    val versionName: String, val apkUrl: String, val notes: String,
+    /** What Android should compile while installing (the build's `.dm` file); without it the new version runs slowly for its first day. */
+    val profileUrl: String? = null,
+)
 
 /**
  * App updates from the latest GitHub release of [BuildConfig.UPDATE_REPO]: its tag (`v0.3.0`) is
@@ -28,7 +32,7 @@ object Updater {
 
     /** Set by [check] when a newer build exists (the Settings icon shows a dot). */
     var available by mutableStateOf<Release?>(null)
-        private set
+        internal set
 
     suspend fun check(): Release? = withContext(Dispatchers.IO) {
         if (!configured) return@withContext null
@@ -44,10 +48,10 @@ object Updater {
         val j = JSONObject(body)
         val tag = j.getString("tag_name").removePrefix("v")
         val assets = j.getJSONArray("assets")
-        val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
-            .firstOrNull { it.getString("name").endsWith(".apk") }?.getString("browser_download_url")
-            ?: return@withContext null
-        Release(tag, apk, j.optString("body").trim())
+        fun asset(suffix: String) = (0 until assets.length()).map { assets.getJSONObject(it) }
+            .firstOrNull { it.getString("name").endsWith(suffix) }?.getString("browser_download_url")
+        val apk = asset(".apk") ?: return@withContext null
+        Release(tag, apk, j.optString("body").trim(), asset(".dm"))
             .takeIf { newer(tag, BuildConfig.VERSION_NAME) }
             .also { withContext(Dispatchers.Main) { available = it } }
     }
@@ -90,6 +94,12 @@ object Updater {
                     session.fsync(out)
                 }
             }
+            // Its name must match the APK's. The file is made for Android 12 and later.
+            if (rel.profileUrl != null && android.os.Build.VERSION.SDK_INT >= 31) runCatching {
+                FinmaxApp.instance.http.newCall(Request.Builder().url(rel.profileUrl).build()).execute().use { r ->
+                    if (r.isSuccessful) r.body!!.bytes() else null
+                }
+            }.getOrNull()?.let { dm -> session.openWrite("finmax.dm", 0, dm.size.toLong()).use { it.write(dm); session.fsync(it) } }
             val intent = Intent(context, InstallReceiver::class.java)
             val pending = PendingIntent.getBroadcast(context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
             session.commit(pending.intentSender)

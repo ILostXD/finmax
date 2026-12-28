@@ -18,9 +18,16 @@ data class SeerrItem(
     val status: Int, // Seerr MediaStatus: 1 unknown, 2 pending, 3 processing, 4 partly available, 5 available
     /** The Jellyfin item, once it's in the library (Seerr's mediaInfo.jellyfinMediaId). */
     val jellyfinId: String? = null,
+    /** Who they play in it, in a list of one person's titles. */
+    val role: String? = null,
+    /** The title as a picture, where it was asked for by itself. */
+    val logoPath: String? = null,
+    /** When it reaches cinemas, and when people at home (yyyy-mm-dd), also only there. */
+    val inCinemas: String? = null, val atHome: String? = null,
 ) {
     val key get() = "$mediaType/$tmdbId"
     val poster get() = posterPath?.let { tmdbImage(it, "w342") }
+    val logo get() = logoPath?.let { tmdbImage(it, "w500") }
     val backdrop get() = backdropPath?.let { tmdbImage(it, "w1280") }
     val backdropMedium get() = backdropPath?.let { tmdbImage(it, "w780") }
     val backdropSmall get() = backdropPath?.let { tmdbImage(it, "w300") }
@@ -46,7 +53,13 @@ data class SeerrGenre(val id: Int, val name: String, val backdrop: String?, val 
 data class SeerrPerson(val id: Int, val name: String, val role: String?, val photo: String?)
 
 /** A person's page facts from TMDB, through Seerr. Dates are ISO (yyyy-mm-dd). */
-data class SeerrPersonInfo(val name: String, val birthday: String?, val deathday: String?, val place: String?, val biography: String?, val photo: String?)
+data class SeerrPersonInfo(
+    val name: String, val birthday: String?, val deathday: String?, val place: String?, val biography: String?, val photo: String?,
+    /** TMDB's department ("Acting"). */
+    val department: String? = null,
+    /** Null when the service doesn't count; then it comes from the list of titles. */
+    val career: Career? = null,
+)
 
 data class SeerrSeason(val number: Int, val name: String, val episodes: Int, val status: Int)
 
@@ -65,6 +78,9 @@ data class SeerrDetails(
     val requestId: Int? = null,
     /** Seerr's own id for the title (mediaInfo.id), needed to remove it from Radarr/Sonarr. */
     val mediaId: Int? = null,
+    /** For titles from a list that names them without: a person's films in HolyArrs come bare. */
+    val overview: String? = null,
+    val rating: Double? = null,
 )
 
 /**

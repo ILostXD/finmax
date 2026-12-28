@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -30,9 +31,9 @@ import com.finmax.data.SeerrItem
 import com.finmax.data.SeerrPage
 import com.finmax.ui.LocalNav
 import com.finmax.ui.Route
-import com.finmax.ui.components.GlassBackdrop
 import com.finmax.ui.components.ScreenState
 import com.finmax.ui.components.BarPage
+import com.finmax.ui.components.boneCards
 import com.finmax.ui.components.focusMemory
 import com.finmax.ui.components.friendlyError
 import com.finmax.ui.components.holdUpStaysInside
@@ -50,6 +51,8 @@ internal class PagedGrid : ScreenState() {
     val grid = LazyGridState()
     var message by mutableStateOf<String?>(null)
     var focused by mutableStateOf<SeerrItem?>(null)
+    /** Nothing here yet, and nothing said about it either. */
+    val waiting get() = items.isEmpty() && message == null
     private var load: (suspend (Int) -> SeerrPage)? = null
     private var page = 0
     private var hasMore = false
@@ -93,12 +96,34 @@ internal class PagedGrid : ScreenState() {
 @Composable
 fun SeerrGenreScreen(genre: SeerrGenre) {
     val seerr = FinmaxApp.instance.discover
-    val state = entryState("seerrGenre/${genre.mediaType}/${genre.id}") { PagedGrid().apply { reset({ seerr.genre(genre, it) }) } }
+    SeerrGrid("${genre.name} · ${if (genre.mediaType == "movie") "Movies" else "Shows"}") { seerr.genre(genre, it) }
+}
+
+/** A Discover row as a page, with everything the service has. */
+@Composable
+fun SeerrRowScreen(r: Route.SeerrRow) {
+    val load = r.items?.let { all -> { _: Int -> SeerrPage(all, false) } } ?: rowLoader(FinmaxApp.instance.discover, r.key)
+    SeerrGrid(r.title) { load(it) }
+}
+
+@Composable
+fun SeerrGenresScreen(r: Route.SeerrGenres) {
+    val nav = LocalNav.current
+    com.finmax.ui.library.GridPage(r.title, if (com.finmax.ui.Device.narrow) 150.dp else 190.dp, entryState { LazyGridState() }) {
+        itemsIndexed(r.genres, key = { _, g -> g.id }) { i, g ->
+            com.finmax.ui.home.GenreTile(g.name, g.backdrop, i, { nav.push(Route.SeerrGenre(g)) }, {}, Modifier.focusMemory("g/${g.id}", initial = i == 0).fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun SeerrGrid(title: String, load: suspend (Int) -> SeerrPage) {
+    val state = entryState { PagedGrid().apply { reset(load) } }
     Box(Modifier.fillMaxSize()) {
         Backdrop(state.focused)
         BarPage(Route.Discover, { state.grid.scrolled() }) { top ->
             Grid(
-                state, "${genre.name} · ${if (genre.mediaType == "movie") "Movies" else "Shows"}",
+                state, title,
                 Modifier.padding(start = if (com.finmax.ui.Device.touch) 0.dp else Fm.SafeH - 32.dp).holdUpStaysInside(), top,
             )
         }
@@ -107,11 +132,8 @@ fun SeerrGenreScreen(genre: SeerrGenre) {
 
 @Composable
 private fun Backdrop(item: SeerrItem?) {
-    androidx.compose.animation.Crossfade(item?.key, animationSpec = androidx.compose.animation.core.tween(300), label = "bg") { k ->
-        val i = item?.takeIf { it.key == k }
-        // Plain black until something has art (the brand-gradient fallback flashed).
-        i?.backdropMedium?.let { GlassBackdrop(it, soft = i.backdropSmall, dim = 0.35f) }
-    }
+    val art = com.finmax.ui.components.rememberHeroPicture(item?.backdropMedium, emptyList(), com.finmax.ui.components.BakedGlass.Grid, restMs = 260)
+    com.finmax.ui.components.HeroArt(art, mirrored = false, direction = 0)
 }
 
 @Composable
@@ -126,7 +148,7 @@ private fun Grid(state: PagedGrid, title: String, modifier: Modifier, top: andro
         modifier = modifier,
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Box(Modifier.padding(bottom = 8.dp)) { BigTitle(title, maxLines = 1) }
+            Text(title, style = MaterialTheme.typography.displayMedium, modifier = Modifier.padding(bottom = 8.dp))
         }
         state.message?.let { m ->
             item(span = { GridItemSpan(maxLineSpan) }) { Text(m, style = MaterialTheme.typography.bodyLarge, color = Fm.TextDim) }
@@ -142,5 +164,6 @@ private fun Grid(state: PagedGrid, title: String, modifier: Modifier, top: andro
                 },
             ) { nav.openSeerr(item) }
         }
+        if (state.waiting) boneCards()
     }
 }

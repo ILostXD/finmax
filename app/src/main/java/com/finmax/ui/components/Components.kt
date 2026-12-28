@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -92,6 +94,7 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.layout
 import com.finmax.FinmaxApp
+import com.finmax.data.live
 import com.finmax.ui.LocalEntry
 import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.delay
@@ -139,6 +142,25 @@ val NoAutoScroll = object : androidx.compose.foundation.gestures.BringIntoViewSp
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = 0f
 }
 
+/** For a grid under its page's title: it stays where it is while the focused card and its caption are in view. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun rememberGridScroll(top: Dp): androidx.compose.foundation.gestures.BringIntoViewSpec {
+    val (above, dp) = with(androidx.compose.ui.platform.LocalDensity.current) { top.toPx() to 1.dp.toPx() }
+    return remember(above, dp) {
+        object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                val below = dp * if (size > 100 * dp) 56 else 20 // a card has its caption below it
+                return when {
+                    offset < above -> offset - above
+                    offset + size > containerSize - below -> minOf(offset - above, offset + size - (containerSize - below))
+                    else -> 0f
+                }
+            }
+        }
+    }
+}
+
 // ---- Focus helpers -------------------------------------------------------------------------
 
 /**
@@ -149,20 +171,22 @@ val NoAutoScroll = object : androidx.compose.foundation.gestures.BringIntoViewSp
 fun Modifier.focusMemory(key: String, initial: Boolean = false): Modifier {
     val entry = LocalEntry.current
     val req = remember { FocusRequester() }
+    val landed = remember { booleanArrayOf(false) }
     LaunchedEffect(key, entry.restores) {
         val restore = entry.pendingRestore && entry.focusKey == key
         val first = initial && entry.focusKey == null
         if (restore || first) {
+            // At once: until a new page takes the focus, the system gives it to the first tab, which lights up.
             // Lazy layouts may not have attached the node yet: retry briefly until focus lands.
             for (attempt in 0 until 20) {
-                delay(40)
                 runCatching { req.requestFocus() }
-                if (entry.focusKey == key) break
+                if (landed[0]) break
+                delay(40)
             }
             entry.pendingRestore = false
         }
     }
-    return this.focusRequester(req).onFocusChanged { if (it.isFocused) entry.focusKey = key }
+    return this.focusRequester(req).onFocusChanged { landed[0] = it.isFocused; if (it.isFocused) entry.focusKey = key }
 }
 
 /** Remote Play/Play-Pause on a focused card starts playback without opening the detail page. */
@@ -428,14 +452,14 @@ enum class CardStyle { LANDSCAPE, POSTER }
 val LocalMediaRepo = androidx.compose.runtime.staticCompositionLocalOf<com.finmax.data.MediaRepository?> { null }
 
 val BaseItemDto.progress: Float?
-    get() = userData?.playedPercentage?.toFloat()?.div(100f)?.takeIf { it in 0.01f..0.99f }
+    get() = userData?.takeIf { !it.played || it.playbackPositionTicks > 0 }?.playedPercentage?.toFloat()?.div(100f)?.takeIf { it in 0.01f..0.99f }
 
 fun BaseItemDto.episodeLabel(): String? =
     if (type == BaseItemKind.EPISODE && parentIndexNumber != null && indexNumber != null) "S$parentIndexNumber:E$indexNumber" else null
 
 @Composable
 fun MediaCard(
-    item: BaseItemDto,
+    loaded: BaseItemDto,
     style: CardStyle,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -445,7 +469,12 @@ fun MediaCard(
     overlayText: Boolean = true,
     focusedScale: Float = 1.07f,
     glow: Boolean = true,
+    /** The page with the whole row this card is in, for its menu. */
+    seeAll: com.finmax.ui.Route? = null,
+    row: String? = null,
 ) {
+    val item = loaded.live()
+    val hold = onLongClick ?: loaded.cardMenu(com.finmax.ui.LocalNav.current, seeAll, row)
     val repo = LocalMediaRepo.current ?: FinmaxApp.instance.repo
     val url = remember(item.id, style) { if (style == CardStyle.LANDSCAPE) repo.landscape(item) else repo.poster(item) }
     // Thumb art usually has the title baked in; only overlay the logo on plain backdrops.
@@ -456,7 +485,7 @@ fun MediaCard(
     FocusTile(
         onClick = onClick,
         onFocused = onFocused,
-        onLongClick = onLongClick,
+        onLongClick = hold,
         focusedScale = focusedScale,
         glow = glow,
         modifier = modifier.arrive(item.id).width(width).aspectRatio(if (style == CardStyle.LANDSCAPE) 16f / 9f else 2f / 3f),
@@ -530,10 +559,15 @@ fun MediaRow(
     initialFocus: Boolean = false,
     showTitle: Boolean = true,
     cardWidth: Dp? = null,
+    /** The page with everything in this row; offered only when there is more than a screenful. */
+    seeAll: com.finmax.ui.Route? = null,
 ) {
     val nav = com.finmax.ui.LocalNav.current
+    val all = seeAll?.takeIf { moreThanFits(items.size, style == CardStyle.LANDSCAPE) }
+    val open = all?.let { { nav.push(it) } }
+    val cardW = cardWidth ?: if (style == CardStyle.LANDSCAPE) 248.dp else posterWidth(140.dp)
     Column(modifier) {
-        if (showTitle) SectionTitle(title)
+        if (showTitle) SectionTitle(title, onOpen = open)
         LazyRow(
             state = state,
             contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 12.dp),
@@ -542,28 +576,60 @@ fun MediaRow(
         ) {
             items(items, key = { it.id }) { item ->
                 MediaCard(
-                    item = item,
+                    loaded = item,
                     style = style,
-                    width = cardWidth ?: if (style == CardStyle.LANDSCAPE) 248.dp else posterWidth(140.dp),
+                    width = cardW,
+                    seeAll = all,
+                    row = rowKey,
                     onClick = { onOpen(item) },
                     onFocused = { onFocused?.invoke(item) },
                     modifier = Modifier.focusMemory("$rowKey/${item.id}", initial = initialFocus && item == items.first()).playKey(item, nav),
                 )
             }
+            if (open != null && !com.finmax.ui.Device.touch) item(key = "all") {
+                SeeAllCard(open, Modifier.focusMemory("$rowKey/all").width(cardW).aspectRatio(if (style == CardStyle.LANDSCAPE) 16f / 9f else 2f / 3f))
+            }
+        }
+    }
+}
+
+/** Whether a row holds more than a glance shows, so a page of its own is worth offering. */
+fun moreThanFits(count: Int, wide: Boolean) = count > if (wide) 3 else 5
+
+/** The last card of a long row on the TV. By finger the row's title does this. */
+@Composable
+fun SeeAllCard(onClick: () -> Unit, modifier: Modifier = Modifier, focusedScale: Float = 1.07f) {
+    FocusTile(onClick, modifier, focusedScale = focusedScale) {
+        Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+            Icon(Ic.Grid, null, Modifier.size(24.dp))
+            Text("See all", style = MaterialTheme.typography.titleSmall)
         }
     }
 }
 
 @Composable
-fun SectionTitle(text: String, modifier: Modifier = Modifier, index: Int? = null) {
+fun SectionTitle(text: String, modifier: Modifier = Modifier, /** By finger the whole line opens the row as a page. */ onOpen: (() -> Unit)? = null) {
+    val touch = com.finmax.ui.Device.touch
+    val opens = onOpen != null && touch
     Row(
-        modifier.padding(start = Fm.SafeH, top = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        // By finger every title line is as tall as one that can be tapped, with the words at its foot: the
+        // space down to the cards is the same with and without an arrow.
+        (if (opens) modifier.fillMaxWidth().clickable(onClickLabel = "See all", role = androidx.compose.ui.semantics.Role.Button, onClick = onOpen!!) else modifier)
+            .then(if (touch) Modifier.heightIn(min = 48.dp).padding(horizontal = Fm.SafeH) else Modifier.padding(start = Fm.SafeH, top = 18.dp)),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        if (index != null) Text("%02d".format(index), style = MaterialTheme.typography.labelSmall, color = Fm.Accent)
         Text(text, style = MaterialTheme.typography.headlineSmall, color = Fm.Text)
+        if (opens) TitleArrow()
     }
+}
+
+/** An arrow as heavy as the title's letters; the icon set's lines are much thinner. */
+@Composable
+private fun TitleArrow() = androidx.compose.foundation.Canvas(Modifier.padding(bottom = 7.dp).size(7.dp, 12.dp)) {
+    val w = 2.6.dp.toPx()
+    val path = androidx.compose.ui.graphics.Path().apply { moveTo(w / 2, w / 2); lineTo(size.width - w / 2, size.height / 2); lineTo(w / 2, size.height - w / 2) }
+    drawPath(path, Fm.Text, style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
 }
 
 /** Tracked uppercase label ("PREMIERE", "DIRECTOR") used above facts and section titles. */
@@ -582,30 +648,6 @@ fun Hairline(modifier: Modifier = Modifier, vertical: Boolean = false, alpha: Fl
 }
 
 // ---- Loading / error / empty states ---------------------------------------------------------
-
-@Composable
-fun shimmerAlpha(): Float {
-    val t = rememberInfiniteTransition(label = "shimmer")
-    val a by t.animateFloat(0.05f, 0.13f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "a")
-    return a
-}
-
-@Composable
-fun SkeletonRow(style: CardStyle = CardStyle.LANDSCAPE, count: Int = 5) {
-    val a = shimmerAlpha()
-    Column {
-        Box(Modifier.padding(start = Fm.SafeH, top = 18.dp).size(180.dp, 20.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = a)))
-        Row(Modifier.padding(horizontal = Fm.SafeH, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(Fm.CardGap)) {
-            repeat(count) {
-                Box(
-                    Modifier.width(if (style == CardStyle.LANDSCAPE) 248.dp else 140.dp)
-                        .aspectRatio(if (style == CardStyle.LANDSCAPE) 16f / 9f else 2f / 3f)
-                        .clip(CardShape).background(Color.White.copy(alpha = a)),
-                )
-            }
-        }
-    }
-}
 
 @Composable
 fun MessagePanel(
@@ -833,16 +875,34 @@ fun BrandBackdrop(modifier: Modifier = Modifier, top: Boolean = true) {
     )
 }
 
-/**
- * Text that follows focus (the facts under a row, a grid's title line): the new content fades in
- * smoothly as the old fades out, instead of popping. Size is never animated: on the
- * Chromecast that would re-lay out everything below on every frame.
- */
 /** Ease-in-out for fades, so the change is spread over the whole duration. */
 val FadeEasing = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 0.6f, 1f)
 
+/**
+ * Text that follows focus (the facts under a row, a grid's title line). It changes in the same frame as the
+ * focus and softly brightens when the focus had been resting; while someone skims, every title's text is
+ * simply there. It never fades out first: that left the space empty for as long as the skimming lasted.
+ */
 @Composable
 fun <T> FocusSwap(target: T, modifier: Modifier = Modifier, key: (T) -> Any? = { it }, content: @Composable (T) -> Unit) {
+    val changed = remember { longArrayOf(0L) }
+    val alpha = remember(key(target)) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val rested = now - changed[0] > 500
+        changed[0] = now
+        androidx.compose.animation.core.Animatable(if (rested) 0.55f else 1f)
+    }
+    LaunchedEffect(alpha) { if (alpha.value < 1f) alpha.animateTo(1f, tween(180)) }
+    Box(modifier.graphicsLayer { this.alpha = alpha.value }) { content(target) }
+}
+
+/**
+ * Text that changes by itself, not under the user's hand (the title of the art behind the profiles): the old
+ * fades out, then the new fades in. Size is never animated: on the Chromecast that would re-lay out
+ * everything below on every frame.
+ */
+@Composable
+fun <T> SlowSwap(target: T, modifier: Modifier = Modifier, key: (T) -> Any? = { it }, content: @Composable (T) -> Unit) {
     androidx.compose.animation.AnimatedContent(
         target, modifier, contentKey = key,
         transitionSpec = {
@@ -852,6 +912,6 @@ fun <T> FocusSwap(target: T, modifier: Modifier = Modifier, key: (T) -> Any? = {
                 fadeOut(tween(300, easing = FadeEasing)) using androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() }
         },
         contentAlignment = Alignment.TopStart,
-        label = "focusSwap",
+        label = "slowSwap",
     ) { content(it) }
 }
