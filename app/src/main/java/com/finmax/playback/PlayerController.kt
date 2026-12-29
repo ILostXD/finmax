@@ -113,6 +113,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(
                 OkHttpDataSource.Factory(app.http).setDefaultRequestProperties(mapOf("Authorization" to session.authHeader)),
+                FinmaxExtractors(),
             ),
         )
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -206,6 +207,12 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
+                    if (!isMpv && method == PlayMethod.DIRECT_PLAY && com.finmax.data.PlayRules.convert(
+                            hasPicture = streams.any { it.type == MediaStreamType.VIDEO },
+                            foundPicture = player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO),
+                            canSkip = player.isCurrentMediaItemSeekable,
+                        ) && convertInstead()
+                    ) return
                     loading = false
                     if (!reportedStart) reportStart()
                 }
@@ -217,13 +224,8 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
             override fun onTracksChanged(tracks: Tracks) = applyTrackOverrides(tracks)
 
             override fun onPlayerError(e: PlaybackException) {
-                val req = request ?: return
-                // Device couldn't decode the original file: let the server transcode instead.
-                if (method == PlayMethod.DIRECT_PLAY && !triedFallback) {
-                    triedFallback = true
-                    notice = "This file couldn't be played directly. Switching to a converted stream…"
-                    start(req.copy(startMs = player.currentPosition.coerceAtLeast(0), forceTranscode = true, audioIndex = audioIndex, subtitleIndex = subtitleIndex ?: -1))
-                } else {
+                if (request == null) return
+                if (!convertInstead()) {
                     error = "Playback failed: ${e.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')}"
                 }
             }
@@ -232,6 +234,16 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         })
         isPlaying = player.isPlaying // an adopted player is already running
         videoSize = player.videoSize
+    }
+
+    /** The original file doesn't work on this device: the server converts it, once. False when that was tried already. */
+    private fun convertInstead(): Boolean {
+        val req = request ?: return false
+        if (method != PlayMethod.DIRECT_PLAY || triedFallback) return false
+        triedFallback = true
+        notice = "This file couldn't be played directly. Switching to a converted stream…"
+        start(req.copy(startMs = player.currentPosition.coerceAtLeast(0), forceTranscode = true, audioIndex = audioIndex, subtitleIndex = subtitleIndex ?: -1))
+        return true
     }
 
     fun start(req: PlayRequest) {
@@ -359,14 +371,14 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
 
     private fun preferredAudio(src: MediaSourceInfo?): Int? {
         val lang = app.settings.current.preferredAudioLang.takeIf { it.isNotEmpty() } ?: return null
-        return src?.mediaStreams?.firstOrNull { it.type == MediaStreamType.AUDIO && it.language.equals(lang, true) }?.index
+        return src?.mediaStreams?.firstOrNull { it.type == MediaStreamType.AUDIO && com.finmax.data.Languages.same(it.language, lang) }?.index
     }
 
     private fun preferredSubtitle(src: MediaSourceInfo?): Int? {
         val lang = app.settings.current.preferredSubtitleLang
         val subs = src?.mediaStreams?.filter { it.type == MediaStreamType.SUBTITLE }.orEmpty()
         if (lang.isNotEmpty()) {
-            subs.firstOrNull { it.language.equals(lang, true) && !it.isForced }?.let { return it.index }
+            subs.firstOrNull { com.finmax.data.Languages.same(it.language, lang) && !it.isForced }?.let { return it.index }
         }
         // The server's default already reflects the user's Jellyfin subtitle mode settings.
         return src?.defaultSubtitleStreamIndex?.takeIf { it >= 0 }

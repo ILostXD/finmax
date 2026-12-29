@@ -195,7 +195,7 @@ class TouchScreenshots {
                 FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { MainNavigation(nav) } } }
             }
             settle()
-            assertTrue("no TV, no button", compose.onAllNodesWithContentDescription("TV remote").fetchSemanticsNodes().isEmpty())
+            assertTrue("the way to add a TV is there before there is one", compose.onAllNodesWithContentDescription("TV remote").fetchSemanticsNodes().isNotEmpty())
             lib.tvs["Living Room TV"] = java.util.Optional.of(lib.lastLaugh.id)
             look(); shot("60-remote-bar")
             assertTrue(there("On Living Room TV"))
@@ -505,7 +505,9 @@ class TouchScreenshots {
             compose.runOnUiThread { nav.pop() }; settle()
             compose.onAllNodes(androidx.compose.ui.test.hasScrollAction()).onFirst().performTouchInput { swipeUp() }; settle(); shot("82-requests-lately")
             listOf("Lately", "Yesterday", "Still to come out", "In 12 days", "In 20 days").forEach { assertTrue(it, shows(it)) }
-            empty = true; look(); compose.runOnUiThread { nav.pop() }; go(nav, Route.Requests); settle(); shot("83-requests-none")
+            empty = true; look(); compose.runOnUiThread { nav.pop() }; settle()
+            assertTrue("nothing asked for, the button stays", compose.onAllNodesWithContentDescription("Requests").fetchSemanticsNodes().isNotEmpty())
+            go(nav, Route.Requests); settle(); shot("83-requests-none")
             assertTrue(shows("Nothing on its way"))
         } finally {
             app.link.open.value = was; lib.seerr = null

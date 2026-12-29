@@ -152,3 +152,10 @@ Native Android TV Jellyfin client (Kotlin, Compose for TV, Media3, Jellyfin SDK 
 - `reference/tv-photos/`: photos of the owner's TV showing the browsing experience they like (Netflix). These are inspiration for the layout; the app has its own design.
 - `reference/inspiration/`: the two layouts the redesign follows. `home-dune.jpg` drives Home's look (title and actions on the left over frosted glass, art on the right); `details-joker.jpg` drives details (big title over full-bleed art; the fact column and section rail were dropped in favour of an inline facts line). Social links and site navigation in them are not part of the app.
 - Wholphin (https://github.com/damontecres/Wholphin) is the functional reference.
+
+## Files ExoPlayer can't read by itself (0.6.1)
+
+- `playback/LateTracks.kt`: every player gets `FinmaxExtractors`. `LateTracks` fetches an MKV's track list when it sits behind the film (black picture, no skipping before that); `ZippedSubtitles` accepts zipped picture subtitles, for which ExoPlayer turned the whole film down. `LateTracksTest` builds such files out of `resources/tiny.mkv`.
+- `PlayRules.convert` (core): an original that opens without its picture, or can't be skipped, goes to the server's converted stream (`PlayerController.convertInstead`).
+- Compare languages with `Languages.same` (core), never as text: "rum" and "ron" are both Romanian, "ger" and "deu" both German.
+- `adb screencap` shows 10-bit films in the player as black or grey. Judge the picture on the title page's film, or on the screen itself.

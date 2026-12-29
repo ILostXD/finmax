@@ -1,6 +1,6 @@
 # finmax after 0.5.0: plan
 
-Status: 0.6.0 was released on 2026-12-29; 0.7.0 is next. Planned on 2026-12-27. The owner said to start 0.6.0 the same day: round one is the fixes, then the owner tries them on the TV before anything else is built. Test film: Limitless.
+Status: 0.6.0 and the hotfix 0.6.1 were released on 2026-12-29; 0.7.0 is next. Planned on 2026-12-27. The owner said to start 0.6.0 the same day: round one is the fixes, then the owner tries them on the TV before anything else is built. Test film: Limitless.
 Checked: finmax's code and the calls in Jellyfin SDK 1.7.1. No call below has been tried on the server yet. **To test** marks what the first step must prove.
 
 ## Rules for every release

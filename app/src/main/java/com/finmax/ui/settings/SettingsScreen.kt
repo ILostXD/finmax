@@ -588,7 +588,8 @@ internal fun segLabel(a: SegmentAction) = when (a) {
     SegmentAction.OFF -> "Don't offer"
 }
 
-internal val langs = listOf("", "eng", "spa", "fre", "ger", "ita", "por", "dut", "swe", "nor", "dan", "fin", "pol", "rus", "jpn", "kor", "chi", "ara", "hun", "ukr")
+internal val langs = listOf("", "eng", "spa", "fre", "ger", "ita", "por", "dut", "swe", "nor", "dan", "fin", "pol", "rus", "jpn", "kor", "chi", "ara", "hun", "ukr",
+    "ron", "bul", "ces", "slk", "slv", "hrv", "srp", "ell", "tur", "heb", "hin", "ind", "vie", "tha")
 
 @Suppress("DEPRECATION")
 internal fun langLabel(code: String) =
@@ -798,6 +799,7 @@ private fun HolyArrsSettings(first: Modifier) {
         is SignInResult.NeedsCode -> { step = r; moves++; "Enter the code from your authenticator app" }
         is SignInResult.Done -> {
             step = null; password = ""; code = ""; signedIn = true; moves++
+            app.arrivals.refresh()
             com.finmax.ui.discover.SeerrRequests.status.clear()
             if (r.lasting) "Signed in" else "Signed in for up to 30 days. Use your HolyArrs password to stay signed in for longer."
         }
@@ -848,6 +850,7 @@ private fun HolyArrsSettings(first: Modifier) {
                         app.settings.update { it.copy(discoverHolyArrs = false) }
                         com.finmax.ui.discover.SeerrRequests.status.clear()
                         signedIn = false; ways = emptySet(); moves++
+                        app.arrivals.refresh()
                         "Signed out"
                     }
                 })

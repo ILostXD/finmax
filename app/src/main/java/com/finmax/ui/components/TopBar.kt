@@ -169,12 +169,14 @@ private fun Tabs(current: Route.Tab, nav: com.finmax.ui.Navigator, pill: Boolean
 @Composable
 private fun BarActions(current: Route.Tab, nav: com.finmax.ui.Navigator) {
     val gap = if (!Device.touch) 10.dp else if (Device.width < 390.dp) 4.dp else 8.dp
-    if (Device.touch && com.finmax.FinmaxApp.instance.run { settings.current.together && (link.tvs.isNotEmpty() || tvPower.paired.isNotEmpty()) }) {
+    if (Device.touch && com.finmax.FinmaxApp.instance.settings.current.together) {
         IconButton(Ic.Remote, "TV remote", { nav.push(Route.Remote) }, size = TabHeight)
         Spacer(Modifier.width(gap))
     }
     val arrivals = com.finmax.FinmaxApp.instance.arrivals
-    if (arrivals.onTheWay.isNotEmpty() || arrivals.recent.isNotEmpty()) {
+    // Always there for whoever is signed in to HolyArrs: a button that comes and goes gets looked for in vain.
+    val asks = remember(current, arrivals.looked) { com.finmax.FinmaxApp.instance.holyArrs.client.isSignedIn }
+    if (asks) {
         Box {
             IconButton(Ic.Download, "Requests", { nav.push(Route.Requests) }, size = TabHeight)
             if (arrivals.onTheWay.any { it.moving }) Box(Modifier.align(Alignment.TopEnd).size(9.dp).background(Fm.Accent, CircleShape))

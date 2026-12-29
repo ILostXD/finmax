@@ -991,12 +991,12 @@ private fun trackPresets(pc: PlayerController): List<Preset> {
     val other = audios.firstOrNull { (it.language ?: it.displayTitle) != (main.language ?: main.displayTitle) }
     val subLang = FinmaxApp.instance.settings.current.preferredSubtitleLang.ifEmpty { main.language ?: "" }
     val pool = pc.subtitleStreams.filter { !it.isForced }
-    val subs = if (subLang.isEmpty()) pool else pool.filter { it.language.equals(subLang, true) }
+    val subs = if (subLang.isEmpty()) pool else pool.filter { com.finmax.data.Languages.same(it.language, subLang) }
     val sub = subs.firstOrNull { it.isTextSubtitle } ?: subs.firstOrNull()
     return listOfNotNull(
         Preset(langName(main), main.index, -1),
         sub?.let {
-            val same = it.language.equals(main.language, true)
+            val same = com.finmax.data.Languages.same(it.language, main.language)
             Preset(langName(main) + if (same) " with subtitles" else " with ${langName(it)} subtitles", main.index, it.index)
         },
         other?.let { Preset(langName(it), it.index, -1) },

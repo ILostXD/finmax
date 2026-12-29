@@ -306,6 +306,7 @@ private fun newPlayer(context: android.content.Context, app: FinmaxApp, sound: B
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(
                 OkHttpDataSource.Factory(app.http).setDefaultRequestProperties(mapOf("Authorization" to repo.authHeader)),
+                com.finmax.playback.FinmaxExtractors(),
             ),
         )
         // Small buffers: start fast and stay light next to the UI on a 2 GB device.
