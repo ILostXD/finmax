@@ -10,6 +10,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.test.onNodeWithTag
 import android.content.Context
 import android.os.Looper
 import androidx.compose.foundation.background
@@ -122,6 +124,18 @@ class TouchScreenshots {
         go(Route.Settings); shot("27b-settings-again"); tapText("Subtitles"); shot("28-settings-subtitles")
         compose.runOnUiThread { com.finmax.ui.settings.SettingsLink.section = com.finmax.ui.settings.Section.BAZARR }
         go(Route.Home); go(Route.Settings); shot("28b-settings-form")
+        compose.runOnUiThread { com.finmax.ui.settings.SettingsLink.section = com.finmax.ui.settings.Section.DETAILS }
+        go(Route.Home); go(Route.Settings); shot("28e-settings-details")
+        val network = app.getSystemService(android.net.ConnectivityManager::class.java)
+        fun connect(type: Int) = org.robolectric.Shadows.shadowOf(network).setActiveNetworkInfo(org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED, type, 0, true, android.net.NetworkInfo.State.CONNECTED))
+        connect(android.net.ConnectivityManager.TYPE_WIFI)
+        assertTrue("videos play on Wi-Fi", com.finmax.ui.detail.mayPlayHere(app))
+        connect(android.net.ConnectivityManager.TYPE_MOBILE)
+        assertTrue("not on mobile data unasked", !com.finmax.ui.detail.mayPlayHere(app))
+        tapText("Play on mobile data")
+        assertTrue("the switch allows it", app.settings.current.videoOnMobileData && com.finmax.ui.detail.mayPlayHere(app))
+        tapText("Play on mobile data")
+        assertTrue("and takes it back", !com.finmax.ui.detail.mayPlayHere(app))
         app.settings.update { it.copy(tabBar = com.finmax.data.TabBar.SOLID) }
         go(Route.Movies); settle(1_000); scroll(); shot("28c-solid-tabs")
         app.settings.update { it.copy(tabBar = com.finmax.data.TabBar.PILL) }
@@ -520,17 +534,93 @@ class TouchScreenshots {
     @Test @Config(qualifiers = "w900dp-h1280dp-port-xhdpi") fun requestsTablet() = requests("tablet")
     @Test @Config(qualifiers = "w960dp-h540dp-land-xhdpi") fun requestsTv() { Device.touch = false; requests("app") }
 
-    /** The line before a lone tag belongs between things: gone where the tag moves down. */
-    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun loneTagWraps() {
-        var words by androidx.compose.runtime.mutableStateOf("2026")
-        compose.setContent { FinmaxTheme { Box(Modifier.background(Fm.Bg).padding(16.dp)) { com.finmax.ui.components.WithTag("PG-13", Modifier.testTag("line")) { androidx.tv.material3.Text(words, maxLines = 1) } } } }
-        fun tag() = compose.onNodeWithText("PG-13").fetchSemanticsNode().boundsInRoot
-        fun facts() = compose.onNodeWithText(words).fetchSemanticsNode().boundsInRoot
-        compose.waitForIdle(); assertTrue(tag().left > facts().right && tag().top < facts().bottom)
-        words = "★ 6,6  ·  2026  ·  2h 32m  ·  Science Fiction  ·  Action"; compose.waitForIdle()
-        compose.onRoot().captureRoboImage(File("build/screenshots/phone/84-tag-below.png").path)
-        assertTrue(tag().top >= facts().bottom); assertEquals("only the outline around it is in between", facts().left + 10 * 2.625f, tag().left, 1f)
+    /** Facts stay on one line: too many, and the last ones make room for the tag instead of leaving it alone below. */
+    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun factsStayOnOneLine() {
+        var parts by androidx.compose.runtime.mutableStateOf(listOf("2026"))
+        compose.setContent { FinmaxTheme { Box(Modifier.fillMaxSize().background(Fm.Bg).padding(16.dp)) { com.finmax.ui.components.MetaLine(parts, badge = "TV-MA") } } }
+        fun at(t: String) = compose.onAllNodesWithText(t).fetchSemanticsNodes().singleOrNull()?.takeIf { it.layoutInfo.isPlaced }?.boundsInRoot
+        for (p in listOf(listOf("2026"), listOf("\u2605 6.6", "2026", "2h 32m", "Science Fiction", "Action & Adventure"), listOf("A single fact that is by itself much longer than any phone is wide, whatever it says"))) {
+            parts = p; compose.waitForIdle()
+            val tag = at("TV-MA")!!; val first = at(p[0])!!
+            assertTrue("$p", tag.left > first.right && tag.top < first.bottom && tag.right <= compose.onRoot().fetchSemanticsNode().boundsInRoot.right - 16)
+        }
+        parts = listOf("\u2605 6.6", "2026", "2h 32m", "Science Fiction", "Action & Adventure"); compose.waitForIdle()
+        compose.onRoot().captureRoboImage(File("build/screenshots/phone/84-facts-line.png").path)
+        assertTrue(at("2h 32m") != null && at("Action & Adventure") == null)
     }
+
+    /** No line of a wrapping row holds a single thing, unless there is only one. */
+    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun wrappedRowsKeepCompany() {
+        var n by androidx.compose.runtime.mutableStateOf(1)
+        compose.setContent { FinmaxTheme { com.finmax.ui.components.WrapRow(Modifier.fillMaxSize()) { repeat(n) { Box(Modifier.testTag("t$it").size(90.dp, 20.dp)) } } } }
+        for (count in 2..9) {
+            n = count; compose.waitForIdle()
+            val lines = (0 until count).groupBy { compose.onNodeWithTag("t$it").fetchSemanticsNode().boundsInRoot.top }
+            assertTrue("$count: $lines", lines.values.all { it.size > 1 })
+        }
+    }
+
+    /** "Free up space?" after a film: nothing lies on anything else, and Delete can be reached on every screen. */
+    private fun cleanup(into: String) {
+        folder = into
+        val offer = com.finmax.holyarrs.CleanupOffer(1, "A Film With a Rather Long Name That Goes On", com.finmax.holyarrs.CleanupScope(null), 14_800_000_000, 3, 14, false, 2,
+            listOf("Alex", "Sam", "Robin").map { com.finmax.holyarrs.OtherViewer(it, com.finmax.holyarrs.Progress.STARTED) }, emptySet())
+        compose.mainClock.autoAdvance = false
+        compose.setContent { FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { com.finmax.ui.components.CleanupPanel(offer) {} } } } }
+        shot("86-free-up-space")
+        val texts = compose.onAllNodes(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+        val boxes = texts.map { it.config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString() to androidx.compose.ui.geometry.Rect(it.positionInRoot, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat())) }
+        assertTrue("$boxes", boxes.size >= 8)
+        for (a in boxes.indices) for (b in a + 1 until boxes.size) assertTrue("${boxes[a]} on ${boxes[b]}", !boxes[a].second.deflate(1f).overlaps(boxes[b].second.deflate(1f)))
+        val screen = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        fun last() = compose.onNodeWithText("Don't ask again").fetchSemanticsNode().let { it.positionInRoot.y + it.size.height }
+        if (last() > screen.bottom) compose.onRoot().performTouchInput { swipe(androidx.compose.ui.geometry.Offset(width * 0.8f, height * 0.8f), androidx.compose.ui.geometry.Offset(width * 0.8f, height * 0.2f), 300) }
+        settle(1_000); assertTrue("${last()} in $screen", last() <= screen.bottom)
+        compose.onNodeWithText("Don't ask again").assertIsDisplayed()
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun cleanupPhone() = cleanup("phone")
+    @Test @Config(qualifiers = "w360dp-h640dp-port-xhdpi") fun cleanupSmallPhone() = cleanup("phone-small")
+    @Test @Config(qualifiers = "w891dp-h411dp-land-420dpi") fun cleanupSideways() = cleanup("phone-land")
+    @Test @Config(qualifiers = "w800dp-h1280dp-port-xhdpi") fun cleanupTablet() = cleanup("tablet")
+    @Test @Config(qualifiers = "w960dp-h540dp-land-xhdpi") fun cleanupTv() { Device.touch = false; cleanup("app") }
+
+    /** A Discover title from HolyArrs: its logo in place of the name, the name where it has none, and one line of facts. */
+    private fun discoverTitle(into: String) {
+        folder = into
+        signInAs("Alex")
+        val me = app.sessions.session.value!!.user.userId
+        app.settings.update { it.copy(detailVideo = com.finmax.data.DetailVideo.OFF, screensaverMin = 0, holyArrsUrl = "http://demo.local:6262", discoverHolyArrs = true) }
+        app.secure.put("holyarrs_for/$me", "http://demo.local:6262"); app.secure.put("holyarrs_token/$me", "t")
+        lib.seerr = { path, _ -> if ("/metadata/" !in path) "{}" else """{"tmdb_id":${path.substringAfterLast('/')},"kind":"movie","name":"The Quiet Harbour","overview":"A keeper finds a boat with nobody in it, and a light that will not go out.","year":2026,"runtime_minutes":152,"score":6.6,"rating":"R","tagline":"Someone left it on.",
+            "genres":["Science Fiction","Action","Horror"],"people":[{"name":"Marguerite Vandenberghe","role":"director"},{"name":"Teo Calvert","role":"actor","id":"77"},{"name":"Ines Montgomery","role":"actor","id":"78"},{"name":"Bartholomew Lindqvist","role":"actor","id":"79"}],
+            ${if (path.endsWith("/900")) "\"logo\":\"https://image.tmdb.org/t/p/w500/logo900.png\"," else ""}"backdrop":"https://image.tmdb.org/t/p/w1280/back.jpg"}""" }
+        compose.mainClock.autoAdvance = false
+        val nav = Navigator()
+        compose.setContent { FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { MainNavigation(nav) } } } }
+        fun film(id: Int) = com.finmax.data.SeerrItem(id, "movie", "The Quiet Harbour", "", "2026", 6.6, null, "/back.jpg", 1)
+        try {
+            settle()
+            fun bones() = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("bone"), useUnmergedTree = true).fetchSemanticsNodes().size
+            lib.hold = { "/metadata/" in it }
+            go(nav, Route.SeerrTitle(film(900))); settle(); shot("86b-discover-waiting")
+            assertTrue("the words wait for the logo", bones() > 0 && compose.onAllNodesWithText("2026").fetchSemanticsNodes().isEmpty() && compose.onAllNodesWithText("THE QUIET HARBOUR").fetchSemanticsNodes().isEmpty())
+            lib.hold = null; settle(); shot("87-discover-logo"); assertEquals("no skeleton stays", 0, bones())
+            assertTrue("the logo", compose.onAllNodesWithContentDescription("The Quiet Harbour").fetchSemanticsNodes().isNotEmpty())
+            assertTrue("and no name", compose.onAllNodesWithText("THE QUIET HARBOUR").fetchSemanticsNodes().isEmpty())
+            val year = compose.onAllNodesWithText("2026").onFirst().fetchSemanticsNode().boundsInRoot; val tag = compose.onAllNodesWithText("R").onFirst().fetchSemanticsNode().boundsInRoot
+            assertTrue("the rating beside the facts", tag.top < year.bottom && tag.left > year.right)
+            go(nav, Route.SeerrTitle(film(901))); settle(); shot("88-discover-name")
+            assertTrue("the name", compose.onAllNodesWithText("THE QUIET HARBOUR").fetchSemanticsNodes().isNotEmpty())
+        } finally {
+            lib.seerr = null; lib.hold = null
+            app.settings.update { it.copy(holyArrsUrl = "", discoverHolyArrs = false) }
+            app.secure.put("holyarrs_for/$me", null); app.secure.put("holyarrs_token/$me", null)
+        }
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun discoverTitlePhone() = discoverTitle("phone")
+    @Test @Config(qualifiers = "w360dp-h640dp-port-xhdpi") fun discoverTitleSmallPhone() = discoverTitle("phone-small")
+    @Test @Config(qualifiers = "w900dp-h1280dp-port-xhdpi") fun discoverTitleTablet() = discoverTitle("tablet")
+    @Test @Config(qualifiers = "w960dp-h540dp-land-xhdpi") fun discoverTitleTv() { Device.touch = false; discoverTitle("app") }
 
     /** The bar's ends stay put whatever the time is: thin and wide digits, with and without hours. */
     @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun seekBarStaysPut() {
@@ -753,6 +843,100 @@ class TouchScreenshots {
     @Test @Config(qualifiers = "w960dp-h540dp-land-xhdpi") fun pickerTv() { Device.touch = false; picker("app") }
 
     /** The first start: three pages of settings, then the app, and never again. */
+    /** Pictures of Settings scrolled up behind its bar: the list, a section, and the list again after going back quickly. */
+    private fun settingsFade(into: String) {
+        folder = into
+        signInAs("Alex")
+        app.settings.update { it.copy(detailVideo = com.finmax.data.DetailVideo.OFF, screensaverMin = 0, setupDone = true) }
+        compose.mainClock.autoAdvance = false
+        val nav = Navigator()
+        compose.setContent { FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { MainNavigation(nav) } } } }
+        settle()
+        go(nav, Route.Settings); settle()
+        fun up() { compose.onRoot().performTouchInput { swipe(androidx.compose.ui.geometry.Offset(width * 0.2f, height * 0.75f), androidx.compose.ui.geometry.Offset(width * 0.2f, height * 0.35f), 900) }; settle(1_000) }
+        shot("29-settings-top"); up(); shot("29a-settings-scrolled")
+        if (!Device.narrow) return
+        tapText("Home", last = false); up(); shot("29b-section-scrolled")
+        compose.runOnUiThread { nav.pop() }; settle(1_000)
+    }
+    @Test @Config(qualifiers = "w360dp-h560dp-port-xhdpi") fun settingsFadePhone() = settingsFade("phone-small")
+    @Test @Config(qualifiers = "w1100dp-h560dp-land-xhdpi") fun settingsFadeTablet() = settingsFade("tablet-land")
+
+    /** A long description is held to a few lines, opens in place by finger and beside the page on the TV; a short one has no button. */
+    private fun longText(into: String) {
+        folder = into
+        signInAs("Alex")
+        app.settings.update { it.copy(detailVideo = com.finmax.data.DetailVideo.OFF, screensaverMin = 0, setupDone = true) }
+        val long = List(14) { "A keeper finds a boat with nobody in it, and a light that will not go out." }.joinToString(" ")
+        fun film(id: Int, text: String) = com.finmax.data.SeerrItem(id, "movie", "The Quiet Harbour", text, "2026", 6.6, null, "/back.jpg", 1)
+        compose.mainClock.autoAdvance = false
+        val nav = Navigator()
+        compose.setContent { FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { MainNavigation(nav) } } } }
+        settle()
+        fun has(t: String) = compose.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty()
+        fun tall() = compose.onAllNodesWithText(long).onFirst().fetchSemanticsNode().size.height
+        go(nav, Route.SeerrTitle(film(911, "Short."))); settle()
+        assertTrue("nothing more to read", !has("Read more"))
+        go(nav, Route.SeerrTitle(film(912, long))); settle(); shot("89-long-text")
+        assertTrue("the button", has("Read more"))
+        val short = tall()
+        if (Device.touch) {
+            tapText("Read more"); shot("89b-long-text-open")
+            assertTrue("open", has("Read less") && tall() > short * 2)
+            tapText("Read less"); assertEquals(short, tall())
+        } else {
+            fun lit() = compose.onAllNodes(androidx.compose.ui.test.isFocused() and (androidx.compose.ui.test.hasText("Read more") or androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("Read more")))).fetchSemanticsNodes().isNotEmpty()
+            repeat(4) { if (!lit()) key(androidx.compose.ui.input.key.Key.DirectionRight) }
+            assertTrue("the remote reaches it", lit())
+            key(androidx.compose.ui.input.key.Key.DirectionCenter); settle(); shot("89b-long-text-open")
+            assertEquals("the page's and the panel's", 2, compose.onAllNodesWithText(long).fetchSemanticsNodes().size)
+        }
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun longTextPhone() = longText("phone")
+    @Test @Config(qualifiers = "w360dp-h640dp-port-xhdpi") fun longTextSmallPhone() = longText("phone-small")
+    @Test @Config(qualifiers = "w900dp-h1280dp-port-xhdpi") fun longTextTablet() = longText("tablet")
+    @Test @Config(qualifiers = "w960dp-h540dp-land-xhdpi") fun longTextTv() { Device.touch = false; longText("app") }
+
+    /** Stars, Rotten Tomatoes or both, on a Discover page (asked of HolyArrs) and a library page (Jellyfin's own). */
+    private fun ratings(into: String) {
+        folder = into
+        signInAs("Alex")
+        val me = app.sessions.session.value!!.user.userId
+        app.settings.update { it.copy(detailVideo = com.finmax.data.DetailVideo.OFF, screensaverMin = 0, holyArrsUrl = "http://demo.local:6262", discoverHolyArrs = true) }
+        app.secure.put("holyarrs_for/$me", "http://demo.local:6262"); app.secure.put("holyarrs_token/$me", "t")
+        var asked = 0
+        lib.seerr = { path, _ -> when {
+            "/extras/movie/920" in path -> { asked++; """{"scores":[{"source":"rt_critics","value":93,"max":100,"votes":80}]}""" }
+            "/extras/" in path -> """{"scores":[]}"""
+            "/metadata/" in path -> """{"tmdb_id":${path.substringAfterLast('/')},"kind":"movie","name":"The Quiet Harbour","year":2026,"runtime_minutes":152,"score":6.6,"rating":"R","genres":["Science Fiction","Action"]}"""
+            else -> "{}"
+        } }
+        fun film(id: Int) = com.finmax.data.SeerrItem(id, "movie", "The Quiet Harbour", "A boat.", "2026", 6.6, null, "/back.jpg", 1)
+        fun choose(r: com.finmax.data.Ratings) { app.settings.update { it.copy(ratings = r) }; settle() }
+        fun has(t: String) = compose.onAllNodesWithText(t, substring = true).fetchSemanticsNodes().isNotEmpty()
+        compose.mainClock.autoAdvance = false
+        val nav = Navigator()
+        compose.setContent { FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { MainNavigation(nav) } } } }
+        try {
+            settle(); go(nav, Route.SeerrTitle(film(920))); settle()
+            assertTrue("as before without a choice", has("★") && !has("RT ") && asked == 0)
+            choose(com.finmax.data.Ratings.BOTH); shot("90-ratings-both"); assertTrue("both", has("★") && has("RT 93%"))
+            choose(com.finmax.data.Ratings.TOMATOES); assertTrue("the critics alone", !has("★") && has("RT 93%"))
+            assertEquals("asked once", 1, asked)
+            go(nav, Route.SeerrTitle(film(921))); settle(); assertTrue("no critics: the stars", has("★") && !has("RT "))
+            val movie = lib.lastLaugh
+            choose(com.finmax.data.Ratings.BOTH); go(nav, Route.Detail(movie.id)); settle(); shot("90b-ratings-library")
+            assertTrue("the library's own score", has("RT ${Math.round(movie.criticRating!!)}%"))
+        } finally {
+            lib.seerr = null
+            app.settings.update { it.copy(holyArrsUrl = "", discoverHolyArrs = false, ratings = com.finmax.data.Ratings.STARS) }
+            app.secure.put("holyarrs_for/$me", null); app.secure.put("holyarrs_token/$me", null)
+        }
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun ratingsPhone() = ratings("phone")
+    @Test @Config(qualifiers = "w360dp-h640dp-port-xhdpi") fun ratingsSmallPhone() = ratings("phone-small")
+    @Test @Config(qualifiers = "w960dp-h540dp-land-xhdpi") fun ratingsTv() { Device.touch = false; ratings("app") }
+
     private fun setup(into: String) {
         folder = into
         signInAs("Alex")

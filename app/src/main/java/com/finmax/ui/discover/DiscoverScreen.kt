@@ -68,6 +68,8 @@ import com.finmax.data.withDashes
 import com.finmax.ui.LocalNav
 import com.finmax.ui.Navigator
 import com.finmax.ui.Route
+import com.finmax.ui.components.texts
+import com.finmax.ui.components.scores
 import com.finmax.ui.components.FocusTile
 import com.finmax.ui.components.GhostButton
 import com.finmax.ui.components.GlassBackdrop
@@ -93,8 +95,11 @@ import com.finmax.ui.home.HeroDots
 import com.finmax.ui.home.horizontalSlide
 import com.finmax.ui.theme.Fm
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Requests made in this session, so cards show them before Seerr's lists catch up. */
 object SeerrRequests {
@@ -176,6 +181,32 @@ private class DiscoverState : ScreenState() {
 
     val slide get() = hero.takeIf { it.isNotEmpty() }?.let { it[index.mod(it.size)] }
 
+    /** Logos by title, empty for a title without one; missing while it isn't known yet. */
+    val logos = mutableStateMapOf<String, String>()
+    /** Ratings the lists leave out: HolyArrs names some only on the title itself. */
+    val ratings = mutableStateMapOf<String, Double>()
+    private val asked = HashSet<String>()
+
+    /** Reads the logos around the focused card and at the start of the next rows, before they are needed. */
+    fun readLogos(ready: (String) -> Unit) {
+        if (!seerr.hasLogos) return
+        val row = rows.getOrNull(focusedRow)?.items.orEmpty()
+        val at = row.indexOfFirst { it.key == focused?.key }.coerceAtLeast(0)
+        val near = (listOf(at) + (at + 1..at + 5) + (at - 1)).mapNotNull(row::getOrNull)
+        val below = (1..2).flatMap { rows.getOrNull(focusedRow + it)?.items.orEmpty().take(3) }
+        (near + below).filter { asked.add(it.key) }.forEach { item ->
+            scope.launch {
+                runCatching { seerr.details(item) }.onFailure { asked -= item.key }.onSuccess { d ->
+                    d.rating?.let { ratings[item.key] = it }
+                    launch { com.finmax.FinmaxApp.instance.critics.load(item.key) }
+                    val url = d.logo.orEmpty()
+                    if (url.isNotEmpty()) ready(url)
+                    logos[item.key] = url
+                }
+            }
+        }
+    }
+
     init { if (seerr.isConfigured) refresh() }
 
     fun step(by: Int) {
@@ -199,7 +230,16 @@ private class DiscoverState : ScreenState() {
             val trending = DiscoverRow("trending", "Trending today", 1, rowLoader(seerr, "trending"))
             runCatching { seerr.version() }.onFailure { error = friendlyError(it) }
             trending.more()
-            hero = trending.items.filter { it.backdropPath != null }.take(7)
+            // With their genre and logo, so nothing changes while it is being read; what takes long is left out.
+            val slides = trending.items.filter { it.backdropPath != null }.take(7)
+            hero = slides.map { s ->
+                async {
+                    val critics = launch { withTimeoutOrNull(1_500) { com.finmax.FinmaxApp.instance.critics.load(s.key) } }
+                    val d = withTimeoutOrNull(1_500) { runCatching { seerr.details(s) }.getOrNull() }
+                    critics.join()
+                    s.copy(logoPath = d?.logoPath, genre = d?.genres?.firstOrNull(), rating = s.rating ?: d?.rating)
+                }
+            }.awaitAll()
             put(trending)
             loading = false
             fun poster(key: String, title: String, order: Int) = launch {
@@ -344,6 +384,9 @@ fun DiscoverScreen() {
         }
 
         // ---- What the focused card is, above the rows ----
+        LaunchedEffect(state.focused?.key, state.focusedRow, state.rows.size) {
+            state.readLogos { SingletonImageLoader.get(context).enqueue(ImageRequest.Builder(context).data(it).build()) }
+        }
         if (browsing) RowsHeader(state, Modifier.padding(start = Fm.SafeH, top = 70.dp).graphicsLayer { alpha = rowsIn })
 
         // ---- Rows ----
@@ -398,9 +441,9 @@ fun DiscoverScreen() {
 private fun TouchDiscover(state: DiscoverState, nav: Navigator) {
     val slides = state.hero.map { item ->
         com.finmax.ui.components.HeroSlide(
-            key = item.key, art = item.backdrop, overline = listOf("Trending", if (item.isMovie) "Movie" else "Series").joinToString("  ·  "),
-            title = item.title, logo = null, facts = listOfNotNull(item.year, item.rating?.let { "★ %.1f".format(it) }),
-            badge = requestLabel(SeerrRequests.of(item), item.key), overview = item.overview,
+            key = item.key, art = item.backdrop, overline = overline(item),
+            title = item.title, logo = item.logo, facts = facts(item),
+            badge = null, overview = item.overview,
         ) {
             val status = SeerrRequests.of(item)
             if (status >= 5 && item.jellyfinId != null) com.finmax.ui.components.PlayButton("Watch now", { nav.openSeerr(item) })
@@ -501,19 +544,20 @@ private fun HeroActions(item: SeerrItem, nav: Navigator, primaryReq: FocusReques
     }
 }
 
+/** The words over and the facts under a slide's name: the same on every slide, and as on Home. */
+private fun overline(item: SeerrItem) = "Trending  ·  " + if (item.isMovie) "Movie" else "Series"
+@Composable
+private fun facts(item: SeerrItem) = listOfNotNull(item.genre, item.year) + scores(item).texts()
+
 @Composable
 private fun HeroInfo(item: SeerrItem, right: Boolean) {
     Column(Modifier.height(322.dp), verticalArrangement = Arrangement.Bottom, horizontalAlignment = if (right) Alignment.End else Alignment.Start) {
-        Overline(listOf("Trending", if (item.isMovie) "Movie" else "Series").joinToString("  ·  "))
+        Overline(overline(item))
         Spacer(Modifier.height(10.dp))
-        BigTitle(item.title, maxLines = 2, textAlign = if (right) androidx.compose.ui.text.style.TextAlign.End else null)
+        item.logo?.let { com.finmax.ui.components.TitleLogo(it, item.title, 600.dp, 130.dp) }
+            ?: BigTitle(item.title, maxLines = 2, textAlign = if (right) androidx.compose.ui.text.style.TextAlign.End else null)
         Spacer(Modifier.height(12.dp))
-        MetaLine(
-            listOfNotNull(item.rating?.let { "★ %.1f".format(it) }, item.year),
-            color = Fm.Text,
-            // The button already says where a request stands; only "Watch now" leaves it out.
-            badge = SeerrRequests.of(item).let { s -> seerrStatusLabel(s).takeIf { s >= 5 && item.jellyfinId != null } },
-        )
+        MetaLine(facts(item), color = Fm.Text)
         if (item.overview.isNotBlank()) Text(
             item.overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, maxLines = 3, overflow = TextOverflow.Ellipsis,
             textAlign = if (right) androidx.compose.ui.text.style.TextAlign.End else null, modifier = Modifier.padding(top = 10.dp),
@@ -552,10 +596,15 @@ private fun RowsHeader(state: DiscoverState, modifier: Modifier) =
             Text("Pick a genre, or anything that catches your eye.", style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim)
             return@Column
         }
-        BigTitle(item.title, maxLines = 1)
+        // The name only where there is no logo or it takes long; once there, it stays until the focus moves.
+        var named by remember(item.key) { mutableStateOf(!state.seerr.hasLogos) }
+        LaunchedEffect(item.key) { delay(400); if (state.logos[item.key] == null) named = true }
+        val logo = state.logos[item.key]
+        if (named || logo == "") BigTitle(item.title, maxLines = 1)
+        else if (logo != null) com.finmax.ui.components.TitleLogo(logo, item.title, 380.dp, 60.dp, Modifier.padding(bottom = 6.dp))
         MetaLine(
-            listOfNotNull(if (item.isMovie) "Movie" else "Series", item.year, item.rating?.let { "★ %.1f".format(it) }),
-            Modifier.padding(top = 6.dp), color = Fm.Text, badge = requestLabel(SeerrRequests.of(item), item.key),
+            listOfNotNull(if (item.isMovie) "Movie" else "Series", item.year) + scores(item, item.rating ?: state.ratings[item.key]).texts(),
+            Modifier.padding(top = 6.dp), color = Fm.Text, // no tag: the card itself carries the request's sign
         )
         if (item.overview.isNotBlank()) Text(item.overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
     }

@@ -28,6 +28,7 @@
 **Browsing**
 - Featured carousel and Netflix-style rows, with previews that play when a card stays focused and continue in the player without restarting.
 - Details pages with background clips, full cast and crew, seasons and episodes, and a page for each cast member.
+- Ratings as stars, as Rotten Tomatoes scores, or both.
 - Continue Watching and Next Up, optionally merged into one row. Home rows can be reordered and hidden.
 - Movies and shows with sorting, filters and genres; collections, playlists and My List. Any row opens as a full page.
 - Hold a card for its menu: play, My List, mark watched, rate, or take it off Continue Watching.
@@ -48,6 +49,7 @@
 **Search and Discover**
 - One search for your library and for titles you don't have yet, with type, genre, watched and sorting filters.
 - Discover: trending, popular and upcoming titles, requested through Seerr, Jellyseerr or HolyArrs.
+- With HolyArrs, trailers play right on a title's page. On a phone, mobile data is used only if you allow it.
 - Pages for actors and crew with everything else they were in, also what isn't in your library.
 
 **Playback**

@@ -8,16 +8,19 @@ import com.finmax.data.SeerrPage
 import com.finmax.data.SeerrPerson
 import com.finmax.data.SeerrPersonInfo
 import com.finmax.data.SeerrSeason
+import com.finmax.data.TrailerStream
 import com.finmax.data.Career
 import com.finmax.data.tmdbImage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlin.math.roundToInt
 
 /**
  * Discover through HolyArrs' Explore and asks. [library] maps "movie/603" or "tv/1399" (TMDB ids)
@@ -133,15 +136,42 @@ class HolyArrsDiscover(
             requestId = ask.int("id")?.takeIf { ask.str("state") == "asked" && ask.bool("mine") },
             overview = o.str("overview"),
             rating = o.double("score")?.takeIf { it > 0 },
+            logoPath = logo(o),
         )
     }
+
+    override val hasLogos get() = true
+
+    /**
+     * HolyArrs answers in English and then knows only English logos, so a title with none is asked for once
+     * more in its own language, if that is written in letters every reader knows (Eşref Tek).
+     */
+    private suspend fun logo(o: JsonElement): String? {
+        fun png(e: JsonElement) = picture(e.str("logo"))?.takeIf { it.endsWith(".png") }
+        png(o)?.let { return it }
+        val language = o.str("original_language")?.takeIf { it != "en" } ?: return null
+        val name = o.str("original_title")?.takeIf { t -> t.none { it.isLetter() && it > '\u024F' && it !in '\u1E00'..'\u1EFF' } } ?: return null
+        if (name.none { it.isLetter() }) return null
+        return runCatching { png(client.get("metadata/${o.str("kind")}/${o.str("tmdb_id")}", language = language)) }.getOrNull()
+    }
+
+    /** YouTube's own address first, then the same stream passed on by HolyArrs, for where YouTube turns this device away. */
+    override suspend fun trailer(item: SeerrItem): List<TrailerStream> {
+        val o = client.get("trailer/${kind(item.mediaType)}/${item.tmdbId}")
+        if (o.str("type") != "hls") return emptyList()
+        return listOfNotNull(o.str("url")?.takeIf { it.startsWith("https://") }?.let { TrailerStream(it) }, o.str("proxy_url")?.let(client::stream))
+    }
+
+    override suspend fun critics(item: SeerrItem): Int? =
+        client.get("extras/${kind(item.mediaType)}/${item.tmdbId}").list("scores")
+            .firstOrNull { it.str("source") == "rt_critics" }?.double("value")?.roundToInt()
 
     /** The title a key like "movie/603" stands for. */
     suspend fun title(key: String): SeerrItem? {
         val (type, id) = key.split("/")
         val o = client.get("metadata/${kind(type)}/$id") as JsonObject
         return listed(o, library())?.copy(
-            logoPath = picture(o.str("logo"))?.takeIf { it.endsWith(".png") }, inCinemas = o.obj("dates").str("theaters"),
+            logoPath = logo(o), inCinemas = o.obj("dates").str("theaters"),
             atHome = o.obj("dates").let { d -> listOfNotNull(d.str("digital"), d.str("physical"), d.str("first_air")).minOrNull() },
         )
     }

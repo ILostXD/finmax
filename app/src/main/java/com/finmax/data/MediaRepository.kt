@@ -63,11 +63,11 @@ class MediaRepository(private val session: Session) {
 
     private val cardFields = listOf(
         ItemFields.OVERVIEW, ItemFields.GENRES, ItemFields.PRIMARY_IMAGE_ASPECT_RATIO,
-        ItemFields.CHILD_COUNT, ItemFields.MEDIA_SOURCE_COUNT,
+        ItemFields.CHILD_COUNT, ItemFields.MEDIA_SOURCE_COUNT, ItemFields.PROVIDER_IDS,
     )
     private val detailFields = cardFields + listOf(
         ItemFields.PEOPLE, ItemFields.STUDIOS, ItemFields.TAGLINES, ItemFields.MEDIA_SOURCES,
-        ItemFields.MEDIA_STREAMS, ItemFields.PROVIDER_IDS, ItemFields.PATH, ItemFields.EXTERNAL_URLS,
+        ItemFields.MEDIA_STREAMS, ItemFields.PATH, ItemFields.EXTERNAL_URLS,
         ItemFields.REMOTE_TRAILERS, ItemFields.TRICKPLAY, ItemFields.PRODUCTION_LOCATIONS,
     )
 

@@ -24,6 +24,8 @@ data class SeerrItem(
     val logoPath: String? = null,
     /** When it reaches cinemas, and when people at home (yyyy-mm-dd), also only there. */
     val inCinemas: String? = null, val atHome: String? = null,
+    /** Its first genre, also only there. */
+    val genre: String? = null,
 ) {
     val key get() = "$mediaType/$tmdbId"
     val poster get() = posterPath?.let { tmdbImage(it, "w342") }
@@ -39,7 +41,7 @@ data class SeerrItem(
 fun seerrStatusLabel(status: Int) = when (status) {
     5 -> "In your library"
     4 -> "Partly in your library"
-    3 -> "Requested · downloading"
+    3 -> "Requested  ·  downloading"
     2 -> "Requested"
     else -> null
 }
@@ -81,7 +83,13 @@ data class SeerrDetails(
     /** For titles from a list that names them without: a person's films in HolyArrs come bare. */
     val overview: String? = null,
     val rating: Double? = null,
-)
+    val logoPath: String? = null,
+) {
+    val logo get() = logoPath?.let { tmdbImage(it, "w500") }
+}
+
+/** Where a trailer plays from. [headers] are for the server in [url] alone, never for one it points to. */
+class TrailerStream(val url: String, val headers: Map<String, String> = emptyMap())
 
 /**
  * What Discover needs from a request service. Seerr and HolyArrs both provide it; the models keep
@@ -107,6 +115,15 @@ interface DiscoverSource {
     suspend fun similar(item: SeerrItem): List<SeerrItem>
     suspend fun details(item: SeerrItem): SeerrDetails
     suspend fun requests(take: Int = 20): List<SeerrItem>
+
+    /** Whether titles come with their logo; where they don't, nothing waits for one. */
+    val hasLogos: Boolean get() = false
+
+    /** The title's trailer as HLS, the best address first; empty when there is none to play. */
+    suspend fun trailer(item: SeerrItem): List<TrailerStream> = emptyList()
+
+    /** The critics' score on Rotten Tomatoes in percent; null when it has none. */
+    suspend fun critics(item: SeerrItem): Int? = null
 
     /** Requests a movie, or a show's [seasons] (null = all); returns the request's id when known. */
     suspend fun request(item: SeerrItem, seasons: List<Int>? = null): Int?

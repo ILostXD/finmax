@@ -110,7 +110,7 @@ enum class Section(val title: String, val blurb: String) {
     PLAYBACK("Playback", "Quality, frame rate, skipping and what plays next."),
     SUBTITLES("Subtitles", "Language and how subtitles look."),
     HOME("Home", "The tab bar, and which rows Home shows, in what order."),
-    DETAILS("Details pages", "The video on a title's page, and how Play buttons look everywhere."),
+    DETAILS("Details pages", "The video on a title's page, and how scores and Play buttons look everywhere."),
     SCREENSAVER("Screensaver", "Your library's artwork when the TV sits idle."),
     DISCOVER("Discover", "Seerr, for trending titles and requests."),
     BAZARR("Bazarr", "More subtitles and audio-based sync."),
@@ -147,7 +147,8 @@ fun SettingsScreen() {
         val touch = com.finmax.ui.Device.touch
         if (!touch) BrandBackdrop(top = false)
         var scrolled by remember { mutableStateOf<() -> Int>({ 0 }) }
-        BarPage(Route.Settings, { scrolled() }) { top ->
+        val side = rememberScrollState()
+        BarPage(Route.Settings, { maxOf(side.value, scrolled()) }) { top ->
             // A phone has room for one side at a time: the list of sections, then the one you open.
             if (com.finmax.ui.Device.narrow) PhoneSettings(section, linked, top, { scrolled = it }) { section = it }
             else Row(Modifier.fillMaxSize().padding(start = Fm.SafeH, end = Fm.SafeH, top = if (touch) 0.dp else 14.dp, bottom = if (touch) 0.dp else Fm.SafeV).holdUpStaysInside()) {
@@ -156,7 +157,7 @@ fun SettingsScreen() {
                 val reqs = remember { Section.entries.associateWith { FocusRequester() } }
                 Column(
                     Modifier.width(232.dp).focusProperties { onEnter = { reqs.getValue(section).requestFocus() } }.focusGroup()
-                        .then(if (com.finmax.ui.Device.touch) Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(top = top + 8.dp, bottom = 16.dp + com.finmax.ui.Device.bottom) else Modifier),
+                        .then(if (com.finmax.ui.Device.touch) Modifier.fillMaxHeight().verticalScroll(side).padding(top = top + 8.dp, bottom = 16.dp + com.finmax.ui.Device.bottom) else Modifier),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     sections().forEach { s ->
@@ -169,7 +170,7 @@ fun SettingsScreen() {
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     AnimatedContent(section, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) }, label = "pane") { s ->
-                        Pane(s, focusFirst = linked && s == section, top, { scrolled = it })
+                        Pane(s, focusFirst = linked && s == section, top, shown = s == section, { scrolled = it })
                     }
                 }
             }
@@ -214,11 +215,11 @@ private fun PhoneSettings(section: Section, linked: Boolean, top: androidx.compo
     val scroll = rememberScrollState()
     androidx.activity.compose.BackHandler(enabled = open) { open = false }
     AnimatedContent(open, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) }, label = "phoneSettings") { showPane ->
-        if (showPane) Pane(section, focusFirst = false, top, onScroll) { open = false }
+        if (showPane) Pane(section, focusFirst = false, top, shown = open, onScroll) { open = false }
         else Column(
             Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 8.dp, end = 8.dp, top = top + 8.dp, bottom = 16.dp + com.finmax.ui.Device.bottom),
         ) {
-            LaunchedEffect(Unit) { onScroll { scroll.value } }
+            LaunchedEffect(open) { if (!open) onScroll { scroll.value } }
             Text("Settings", style = MaterialTheme.typography.displayMedium, modifier = Modifier.padding(start = 14.dp, bottom = 14.dp))
             sections().forEach { s ->
                 NavItem(s, selected = false, req = remember { FocusRequester() }, initial = false, focusOpens = false) { onPick(s); open = true }
@@ -276,7 +277,7 @@ private fun NavItem(s: Section, selected: Boolean, req: FocusRequester, initial:
 }
 
 @Composable
-private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.Dp, onScroll: (() -> Int) -> Unit, onBack: (() -> Unit)? = null) {
+private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.Dp, shown: Boolean, onScroll: (() -> Int) -> Unit, onBack: (() -> Unit)? = null) {
     val app = FinmaxApp.instance
     val st by app.settings.state.collectAsState()
     fun set(block: (AppSettings) -> AppSettings) = app.settings.update(block)
@@ -284,7 +285,8 @@ private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.
     val first = remember { FocusRequester() }
     if (focusFirst) LaunchedEffect(Unit) { delay(120); runCatching { first.requestFocus() } }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(Unit) { onScroll { list.scrolled() } }
+    // Not once: going back and forth quickly returns to a side that never left, and the black over the top followed the other one.
+    LaunchedEffect(shown) { if (shown) onScroll { list.scrolled() } }
     val scope = rememberCoroutineScope()
     var cleared by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     // The first setting brings the page back to its top, so the title (and the subtitle preview,
@@ -431,6 +433,12 @@ private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.
                 item {
                     ChoiceRow("Play button", st.playStyle.about, st.playStyle.label) { set { it.copy(playStyle = com.finmax.data.PlayStyle.entries.after(it.playStyle)) } }
                 }
+                item {
+                    ChoiceRow("Ratings", st.ratings.about, st.ratings.label) { set { it.copy(ratings = com.finmax.data.Ratings.entries.after(it.ratings)) } }
+                }
+                if (com.finmax.ui.Device.touch) item {
+                    ToggleRow("Play on mobile data", "Trailers and films start on their pages away from Wi-Fi too", st.videoOnMobileData) { set { it.copy(videoOnMobileData = !it.videoOnMobileData) } }
+                }
                 item { ToggleRow("Video sound", null, st.detailVideoSound) { set { it.copy(detailVideoSound = !it.detailVideoSound) } } }
             }
             Section.SCREENSAVER -> {
@@ -453,7 +461,7 @@ private fun Pane(s: Section, focusFirst: Boolean, top: androidx.compose.ui.unit.
                 item { UpdateRows(f) }
                 item {
                     Note(
-                        "finmax ${BuildConfig.VERSION_NAME} · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}\n" +
+                        "finmax ${BuildConfig.VERSION_NAME}  ·  ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}  ·  Android ${android.os.Build.VERSION.RELEASE}\n" +
                             "Plays: " + DeviceCapabilities.get(app).summary(),
                     )
                 }
@@ -511,7 +519,9 @@ private fun SettingRow(
 internal fun ChoiceRow(title: String, desc: String?, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) =
     SettingRow(title, desc, modifier, onClick) { focused ->
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(value, style = MaterialTheme.typography.titleSmall, color = if (focused) Fm.OnFocus else Fm.Accent)
+            // On a phone a long value takes two lines, or it squeezes the setting's own words into a strip.
+            val room = if (com.finmax.ui.Device.narrow) Modifier.widthIn(max = 116.dp) else Modifier
+            Text(value, room, style = MaterialTheme.typography.titleSmall, color = if (focused) Fm.OnFocus else Fm.Accent, textAlign = androidx.compose.ui.text.style.TextAlign.End)
             Icon(Ic.Chevron, null, Modifier.padding(start = 6.dp).size(16.dp), tint = if (focused) Fm.OnFocus.copy(alpha = 0.6f) else Fm.TextFaint)
         }
     }
@@ -533,6 +543,7 @@ private fun iconFor(title: String): ImageVector? = when {
     title.startsWith("Choose a profile") -> Ic.Person
     title.startsWith("Go through") -> Ic.Sliders
     title == "Play button" -> Ic.Play
+    title == "Ratings" -> Ic.Star
     title == "Streaming quality" -> Ic.Gauge
     title.startsWith("Match the film") -> Ic.Monitor
     title == "Player" -> Ic.Clapperboard
@@ -556,6 +567,7 @@ private fun iconFor(title: String): ImageVector? = when {
     title == "Tab bar" -> if (com.finmax.ui.Device.bottomTabs) Ic.PanelBottom else Ic.PanelTop
     title == "Background video" -> Ic.Video
     title == "Video sound" -> Ic.Volume
+    title == "Play on mobile data" -> Ic.Signal
     title == "Start after" -> Ic.Clock
     title == "Show it now" -> Ic.Play
     title.startsWith("Check for updates") -> Ic.Refresh

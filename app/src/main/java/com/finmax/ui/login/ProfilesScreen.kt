@@ -1,5 +1,6 @@
 package com.finmax.ui.login
 
+import com.finmax.ui.components.fadeEdges
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
@@ -117,7 +118,7 @@ fun ProfilesScreen(starting: Boolean = false) {
     fun caption(u: SavedUser) = listOfNotNull(
         sessions.servers.firstOrNull { it.id == u.serverId }?.name?.takeIf { manyServers },
         "Watching now".takeIf { u.key == current?.user?.key },
-    ).joinToString(" · ")
+    ).joinToString("  ·  ")
 
     // A locked profile's library stays private: no art from it.
     val art = rememberArt((if (com.finmax.ui.Device.touch) first else focused)?.takeIf { u -> remember(version, u) { !sessions.hasPin(u) } })
@@ -129,8 +130,9 @@ fun ProfilesScreen(starting: Boolean = false) {
         Box(Modifier.fillMaxSize().popoverBlur(editing != null || serversOpen, 380.dp)) {
             ArtBehind(art, stacked)
             if (touch) {
+                val scroll = rememberScrollState()
                 Column(
-                    Modifier.align(if (stacked) Alignment.BottomCenter else Alignment.CenterStart).verticalScroll(rememberScrollState())
+                    Modifier.align(if (stacked) Alignment.BottomCenter else Alignment.CenterStart).fadeEdges(scroll, top = com.finmax.ui.Device.top + 92.dp).verticalScroll(scroll)
                         .padding(top = com.finmax.ui.Device.top + 64.dp).navigationBarsPadding().padding(horizontal = Fm.SafeH).padding(bottom = if (stacked) 36.dp else 16.dp),
                     horizontalAlignment = if (stacked) Alignment.CenterHorizontally else Alignment.Start,
                 ) {

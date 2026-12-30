@@ -52,6 +52,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -260,19 +261,44 @@ private fun Avatar(onClick: () -> Unit) {
     }
 }
 
-/** Small "Movie • 2003 • 3h 20m • PG-13" style line used across hero, details and info strips. */
+/** Small "Movie · 2003 · 3h 20m · PG-13" style line used across hero, details and info strips. */
 @Composable
-fun MetaLine(parts: List<String>, modifier: Modifier = Modifier, color: Color = Fm.TextDim, badge: String? = null) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        val shown = parts.filter { it.isNotBlank() }
-        shown.forEachIndexed { i, p ->
+fun MetaLine(parts: List<String>, modifier: Modifier = Modifier, color: Color = Fm.TextDim, badge: String? = null) = FactLine(
+    parts.filter { it.isNotBlank() }.map { p -> { Text(p, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+    modifier, tag = badge?.let { { Badge(it) } }, // the age rating, outlined like everywhere else
+)
+
+/**
+ * Facts with dots between and an outlined [tag] at the end, always on one line: where they don't all fit,
+ * the last facts are left out, so that nothing ends up alone on a line below.
+ */
+@Composable
+fun FactLine(facts: List<@Composable () -> Unit>, modifier: Modifier = Modifier, gap: Dp = 8.dp, tag: (@Composable () -> Unit)? = null) {
+    val all = facts + listOfNotNull(tag)
+    androidx.compose.ui.layout.Layout({
+        all.forEachIndexed { i, part ->
             if (i > 0) Box(Modifier.size(3.dp).background(Fm.TextFaint, CircleShape))
-            Text(p, style = MaterialTheme.typography.labelMedium, color = color)
+            Box { part() }
         }
-        // The age rating, outlined like everywhere else.
-        if (badge != null) {
-            if (shown.isNotEmpty()) Box(Modifier.size(3.dp).background(Fm.TextFaint, CircleShape))
-            Badge(badge)
+    }, modifier) { parts, limits ->
+        // Every part but the first comes with the dot before it.
+        val space = gap.roundToPx()
+        fun width(i: Int) = parts[2 * i].maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity) + if (i == 0) 0 else 2 * space + parts[2 * i - 1].maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity)
+        val shown = all.indices.toMutableList()
+        while (shown.size > (if (tag != null) 2 else 1) && shown.sumOf { width(it) } > limits.maxWidth) shown.removeAt(shown.lastIndex - if (tag != null) 1 else 0)
+        var room = limits.maxWidth
+        val placed = shown.flatMapIndexed { n, i ->
+            val after = if (limits.hasBoundedWidth) shown.drop(n + 1).sumOf { width(it) } else 0
+            val dot = if (n == 0) null else parts[2 * i - 1].measure(androidx.compose.ui.unit.Constraints())
+            val lead = if (dot == null) 0 else dot.width + 2 * space
+            val part = parts[2 * i].measure(androidx.compose.ui.unit.Constraints(maxWidth = if (limits.hasBoundedWidth) (room - after - lead).coerceAtLeast(0) else limits.maxWidth))
+            if (limits.hasBoundedWidth) room -= lead + part.width
+            listOfNotNull(dot, part)
+        }
+        val h = placed.maxOfOrNull { it.height } ?: 0
+        layout((placed.sumOf { it.width } + (placed.size - 1).coerceAtLeast(0) * space).coerceIn(limits.minWidth, limits.maxWidth), h.coerceAtLeast(limits.minHeight)) {
+            var x = 0
+            placed.forEach { it.place(x, (h - it.height) / 2); x += it.width + space }
         }
     }
 }

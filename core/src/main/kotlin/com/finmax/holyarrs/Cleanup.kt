@@ -20,7 +20,7 @@ class OtherViewer(val name: String, val progress: Progress)
 data class CleanupScope(val season: Int?)
 
 /** A delete HolyArrs has previewed. Nothing has happened yet. */
-class CleanupOffer internal constructor(
+class CleanupOffer(
     val titleId: Int,
     val name: String,
     val scope: CleanupScope,

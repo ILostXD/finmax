@@ -661,7 +661,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
         fun describe(t: Timing): String = buildString {
             append(if (t.offsetMs >= 0) "+" else "−")
             append("%.2f s".format(kotlin.math.abs(t.offsetMs) / 1000.0))
-            if (t.scale != 1.0) append(" · speed ×%.4f".format(t.scale))
+            if (t.scale != 1.0) append("  ·  speed ×%.4f".format(t.scale))
         }
     }
 }

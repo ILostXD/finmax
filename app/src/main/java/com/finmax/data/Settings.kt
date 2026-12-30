@@ -77,6 +77,9 @@ data class AppSettings(
     val tellArrivals: Boolean = true,
     val detailVideo: DetailVideo = DetailVideo.CLIPS,
     val detailVideoSound: Boolean = true,
+    /** Films and trailers on their pages also play away from Wi-Fi (phones and tablets). */
+    val videoOnMobileData: Boolean = false,
+    val ratings: Ratings = Ratings.STARS,
     /** Home hero: title and buttons on the right over mirrored art (true) or on the left. */
     val heroRight: Boolean = true,
     /** The TV switches to the film's frame rate while it plays. */
@@ -199,6 +202,8 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
             .putBoolean("tellArrivals", s.tellArrivals)
             .putString("detailVideo", s.detailVideo.name)
             .putBoolean("detailVideoSound2", s.detailVideoSound)
+            .putBoolean("videoOnMobileData", s.videoOnMobileData)
+            .putString("ratings", s.ratings.name)
             .putBoolean("heroRight", s.heroRight)
             .putBoolean("matchFps", s.matchFrameRate)
             .putBoolean("hMerge", s.homeMerge)
@@ -250,6 +255,8 @@ class SettingsStore(context: Context, private val secure: SecureStore) {
             detailVideo = runCatching { DetailVideo.valueOf(prefs.getString("detailVideo", d.detailVideo.name)!!) }.getOrDefault(d.detailVideo),
             // v2 key: the default became on, and the old key held the old default.
             detailVideoSound = prefs.getBoolean("detailVideoSound2", d.detailVideoSound),
+            videoOnMobileData = prefs.getBoolean("videoOnMobileData", d.videoOnMobileData),
+            ratings = runCatching { Ratings.valueOf(prefs.getString("ratings", d.ratings.name)!!) }.getOrDefault(d.ratings),
             heroRight = prefs.getBoolean("heroRight", d.heroRight),
             matchFrameRate = prefs.getBoolean("matchFps", d.matchFrameRate),
             homeMerge = prefs.getBoolean("hMerge", d.homeMerge),

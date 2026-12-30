@@ -1,5 +1,6 @@
 package com.finmax.holyarrs
 
+import com.finmax.data.TrailerStream
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -113,19 +114,20 @@ class HolyArrsClient(
 
     private fun forget() = listOf(FOR, TOKEN, TOKEN_ID, COOKIE, CSRF, ACCOUNT).forEach { secrets.put(it, null) }
 
-    suspend fun get(path: String, vararg query: Pair<String, String>, manager: Boolean = false) = call("GET", path, query, null, manager)
+    suspend fun get(path: String, vararg query: Pair<String, String>, manager: Boolean = false, language: String? = null) =
+        call("GET", path, query, null, manager, if (language == null) JSON else JSON + ("Accept-Language" to language))
     suspend fun post(path: String, body: JsonObject? = null, manager: Boolean = false) = call("POST", path, emptyArray(), body, manager)
     suspend fun delete(path: String, manager: Boolean = false) = call("DELETE", path, emptyArray(), null, manager)
 
-    private suspend fun call(method: String, path: String, query: Array<out Pair<String, String>>, body: JsonObject?, manager: Boolean): JsonElement {
+    private suspend fun call(method: String, path: String, query: Array<out Pair<String, String>>, body: JsonObject?, manager: Boolean, plain: Map<String, String> = JSON): JsonElement {
         val url = "$base/api/v1/$path" + if (query.isEmpty()) "" else query.joinToString("&", "?") { (k, v) -> "$k=${encode(v)}" }
         if (!manager) secret(TOKEN)?.let { token ->
-            val reply = http.send(HttpCall(method, url, JSON + ("Authorization" to "Bearer $token"), body?.toString()))
+            val reply = http.send(HttpCall(method, url, plain + ("Authorization" to "Bearer $token"), body?.toString()))
             if (reply.status != 401) return answer(reply)
             secrets.put(TOKEN, null) // removed in HolyArrs, or unused for 90 days
         }
         val cookie = secret(COOKIE) ?: throw HolyArrsSignedOut()
-        val headers = JSON + ("Cookie" to cookie) + ("X-CSRF-Token" to secret(CSRF).orEmpty())
+        val headers = plain + ("Cookie" to cookie) + ("X-CSRF-Token" to secret(CSRF).orEmpty())
         val reply = http.send(HttpCall(method, url, headers, body?.toString()))
         if (reply.status == 401) {
             secrets.put(COOKIE, null)
@@ -134,6 +136,12 @@ class HolyArrsClient(
         // The session id changes about once an hour; the old one stops working a minute later.
         reply.cookies.firstNotNullOfOrNull(::sessionCookie)?.let { secrets.put(COOKIE, it) }
         return answer(reply)
+    }
+
+    /** A video on this server, given as a path, with the sign-in a player needs for it. */
+    fun stream(path: String): TrailerStream? {
+        val headers = secret(TOKEN)?.let { mapOf("Authorization" to "Bearer $it") } ?: secret(COOKIE)?.let { mapOf("Cookie" to it) }
+        return if (path.startsWith("/") && !path.startsWith("//") && headers != null) TrailerStream(base + path, headers) else null
     }
 
     private fun answer(reply: HttpReply): JsonObject {

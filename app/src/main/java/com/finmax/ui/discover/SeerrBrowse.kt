@@ -96,7 +96,7 @@ internal class PagedGrid : ScreenState() {
 @Composable
 fun SeerrGenreScreen(genre: SeerrGenre) {
     val seerr = FinmaxApp.instance.discover
-    SeerrGrid("${genre.name} · ${if (genre.mediaType == "movie") "Movies" else "Shows"}") { seerr.genre(genre, it) }
+    SeerrGrid("${genre.name}  ·  ${if (genre.mediaType == "movie") "Movies" else "Shows"}") { seerr.genre(genre, it) }
 }
 
 /** A Discover row as a page, with everything the service has. */

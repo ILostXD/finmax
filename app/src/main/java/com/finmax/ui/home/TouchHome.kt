@@ -20,6 +20,7 @@ import com.finmax.ui.LocalNav
 import com.finmax.ui.Navigator
 import com.finmax.data.live
 import com.finmax.ui.Route
+import com.finmax.ui.components.texts
 import com.finmax.ui.components.CardStyle
 import com.finmax.ui.components.GhostButton
 import com.finmax.ui.components.HeroSlide
@@ -39,13 +40,14 @@ import org.jellyfin.sdk.model.api.BaseItemKind
 @Composable
 internal fun TouchHome(state: HomeState, repo: MediaRepository) {
     val nav = LocalNav.current
-    val slides = remember(state.featured) {
-        state.featured.map { item ->
+    val scores = state.featured.map { com.finmax.ui.components.scores(it) }
+    val slides = remember(state.featured, scores) {
+        state.featured.mapIndexed { i, item ->
             HeroSlide(
                 key = item.id.toString(), art = repo.backdrop(item),
                 overline = listOfNotNull("Featured", typeLabel(item)).joinToString("  ·  "),
                 title = item.name ?: "", logo = repo.logo(item),
-                facts = listOfNotNull(item.genres?.firstOrNull(), item.productionYear?.toString(), item.communityRating?.let { "★ %.1f".format(it) }),
+                facts = listOfNotNull(item.genres?.firstOrNull(), item.productionYear?.toString()) + scores[i].texts(),
                 badge = item.officialRating, overview = item.overview ?: "",
             ) { SlideActions(item, repo, nav) }
         }

@@ -69,6 +69,8 @@ object Ic {
     val PanelBottom: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_panel_bottom)
     val Merge: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_merge)
     val Video: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_video)
+    val Signal: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_signal)
+    val Star: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_star)
     val Volume: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_volume_2)
     val VolumeOff: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_volume_off)
     val Clock: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.lucide_ic_clock)

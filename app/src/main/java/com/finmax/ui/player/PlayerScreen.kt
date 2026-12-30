@@ -1107,7 +1107,7 @@ private fun TracksPanel(pc: PlayerController) {
             item { com.finmax.ui.components.PopoverItem("Off", { pc.selectSubtitle(-1) }, primary = pc.subtitleIndex == null, modifier = Modifier.fillMaxWidth()) }
             items(pc.subtitleStreams.size) { i ->
                 val s = pc.subtitleStreams[i]
-                val label = listOfNotNull(s.displayTitle ?: s.language, "external".takeIf { s.isExternal }, "image".takeIf { !s.isTextSubtitle }).joinToString(" · ")
+                val label = listOfNotNull(s.displayTitle ?: s.language, "external".takeIf { s.isExternal }, "image".takeIf { !s.isTextSubtitle }).joinToString("  ·  ")
                 com.finmax.ui.components.PopoverItem(label, { pc.selectSubtitle(s.index) }, primary = s.index == pc.subtitleIndex, modifier = Modifier.fillMaxWidth())
             }
         }
@@ -1124,14 +1124,14 @@ private fun OptionsPanel(pc: PlayerController, onPanel: (Panel) -> Unit, onInfo:
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val first = remember { FocusRequester() }
             LaunchedEffect(Unit) { delay(50); runCatching { first.requestFocus() } }
-            com.finmax.ui.components.PopoverItem("Playback speed · ${pc.speed}×", { onPanel(Panel.SPEED) }, modifier = Modifier.fillMaxWidth().focusRequester(first))
+            com.finmax.ui.components.PopoverItem("Playback speed  ·  ${pc.speed}×", { onPanel(Panel.SPEED) }, modifier = Modifier.fillMaxWidth().focusRequester(first))
             com.finmax.ui.components.PopoverItem(
-                if (pc.timing.isIdentity) "Subtitle timing & sync" else "Subtitle timing · ${PlayerController.describe(pc.timing)}",
+                if (pc.timing.isIdentity) "Subtitle timing & sync" else "Subtitle timing  ·  ${PlayerController.describe(pc.timing)}",
                 { onPanel(Panel.SUBTITLES) }, modifier = Modifier.fillMaxWidth(),
             )
             if (canReport(pc) && pc.currentSubtitle != null) com.finmax.ui.components.PopoverItem("Subtitles are bad…", { onPanel(Panel.BAD_SUBTITLES) }, modifier = Modifier.fillMaxWidth())
             com.finmax.ui.components.PopoverItem(
-                when { SleepTimer.atEnd -> "Sleep timer · at the end"; SleepTimer.at != null -> "Sleep timer · ${SleepRules.left(SleepTimer.leftMs ?: 0)}"; else -> "Sleep timer" },
+                when { SleepTimer.atEnd -> "Sleep timer  ·  at the end"; SleepTimer.at != null -> "Sleep timer  ·  ${SleepRules.left(SleepTimer.leftMs ?: 0)}"; else -> "Sleep timer" },
                 { onPanel(Panel.SLEEP) }, modifier = Modifier.fillMaxWidth(),
             )
             com.finmax.ui.components.PopoverItem("Playback info", onInfo, modifier = Modifier.fillMaxWidth())
@@ -1175,7 +1175,7 @@ private fun UpNext(
             Text(if (stillWatching) "Still watching?" else "Next episode", style = MaterialTheme.typography.labelMedium, color = Fm.Accent)
             Text(listOfNotNull(next.episodeLabel(), next.name).joinToString("  "), style = MaterialTheme.typography.titleMedium, maxLines = 2)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton(if (countdown != null && left < countdown) "Play now · $left" else "Play now", onPlay, primary = true, modifier = Modifier.focusRequester(req))
+                PillButton(if (countdown != null && left < countdown) "Play now  ·  $left" else "Play now", onPlay, primary = true, modifier = Modifier.focusRequester(req))
                 PillButton(if (ended) "Back" else "Hide", onDismiss)
             }
         }
@@ -1215,20 +1215,20 @@ private fun PlaybackInfo(pc: PlayerController, modifier: Modifier) {
             pc.method == org.jellyfin.sdk.model.api.PlayMethod.DIRECT_STREAM -> "Direct Stream (remuxed by server)"
             else -> "Transcoding"
         },
-        "Container: ${src?.container}" + (src?.bitrate?.let { " · %.1f Mbps".format(it / 1e6) } ?: ""),
+        "Container: ${src?.container}" + (src?.bitrate?.let { "  ·  %.1f Mbps".format(it / 1e6) } ?: ""),
         v?.let { "Video: ${it.sampleMimeType?.substringAfter('/')} ${it.width}×${it.height}" + (if (it.frameRate > 0) " @ %.3f fps".format(it.frameRate) else "") },
-        pc.streams.firstOrNull { it.type == org.jellyfin.sdk.model.api.MediaStreamType.VIDEO }?.let { "Source video: ${it.displayTitle}" + (it.videoRangeType?.let { r -> " · ${r.serialName}" } ?: "") },
-        a?.let { "Audio: ${it.sampleMimeType?.substringAfter('/')} · ${it.channelCount} ch · ${it.sampleRate} Hz" },
+        pc.streams.firstOrNull { it.type == org.jellyfin.sdk.model.api.MediaStreamType.VIDEO }?.let { "Source video: ${it.displayTitle}" + (it.videoRangeType?.let { r -> "  ·  ${r.serialName}" } ?: "") },
+        a?.let { "Audio: ${it.sampleMimeType?.substringAfter('/')}  ·  ${it.channelCount} ch  ·  ${it.sampleRate} Hz" },
         pc.audioStreams.firstOrNull { it.index == pc.audioIndex }?.let { "Audio track: ${it.displayTitle}" },
         "Subtitles: " + (sub?.let {
-            "${it.displayTitle} · " + when {
+            "${it.displayTitle}  ·  " + when {
                 it.isTextSubtitle -> "finmax renderer"
                 pc.method == org.jellyfin.sdk.model.api.PlayMethod.DIRECT_PLAY -> "player (image)"
                 else -> "burned in by server"
             }
         } ?: "off"),
         if (!pc.timing.isIdentity) "Subtitle sync: ${PlayerController.describe(pc.timing)}" else null,
-        ti?.let { "Server: video ${if (it.isVideoDirect) "copied" else "→ ${it.videoCodec}"}, audio ${if (it.isAudioDirect) "copied" else "→ ${it.audioCodec}"}" + (it.framerate?.let { f -> " · %.0f fps encode".format(f) } ?: "") },
+        ti?.let { "Server: video ${if (it.isVideoDirect) "copied" else "→ ${it.videoCodec}"}, audio ${if (it.isAudioDirect) "copied" else "→ ${it.audioCodec}"}" + (it.framerate?.let { f -> "  ·  %.0f fps encode".format(f) } ?: "") },
         ti?.transcodeReasons?.takeIf { it.isNotEmpty() }?.let { "Why: " + it.joinToString { r -> r.serialName } },
         "Buffered: ${(pc.player.bufferedPosition - pc.positionMs).coerceAtLeast(0) / 1000} s",
     )
@@ -1299,7 +1299,7 @@ private fun SubtitlePanel(pc: PlayerController, saver: SubtitleSaver, onSave: ()
                     s.displayTitle ?: s.language,
                     "external".takeIf { s.isExternal },
                     "image".takeIf { !s.isTextSubtitle },
-                ).joinToString(" · ")
+                ).joinToString("  ·  ")
                 com.finmax.ui.components.PopoverItem(label, { pc.selectSubtitle(s.index) }, primary = s.index == pc.subtitleIndex, modifier = Modifier.fillMaxWidth())
             }
         }
@@ -1340,7 +1340,7 @@ private fun AssistantPanel(a: SyncAssistant, pc: PlayerController, onApplied: ()
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Previewing " + (a.previewing?.title ?: "correction") + (pc.previewTiming?.takeIf { !it.isIdentity }?.let { " · " + PlayerController.describe(it) } ?: ""),
+                    "Previewing " + (a.previewing?.title ?: "correction") + (pc.previewTiming?.takeIf { !it.isIdentity }?.let { "  ·  " + PlayerController.describe(it) } ?: ""),
                     style = MaterialTheme.typography.labelLarge, maxLines = 1, modifier = Modifier.widthIn(max = 380.dp),
                 )
                 val req = remember { FocusRequester() }
@@ -1386,7 +1386,7 @@ private fun AssistantPanel(a: SyncAssistant, pc: PlayerController, onApplied: ()
                     Column(Modifier.background(Fm.SurfaceHigh.copy(alpha = 0.6f), RoundedCornerShape(10.dp)).padding(12.dp)) {
                         Text(c.title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
                         Text(
-                            (listOf(when (c.origin) { com.finmax.subtitles.Origin.TRACK -> "On server"; com.finmax.subtitles.Origin.REMOTE -> "Online (server provider)"; com.finmax.subtitles.Origin.BAZARR -> "Bazarr" }) + c.notes).joinToString(" · "),
+                            (listOf(when (c.origin) { com.finmax.subtitles.Origin.TRACK -> "On server"; com.finmax.subtitles.Origin.REMOTE -> "Online (server provider)"; com.finmax.subtitles.Origin.BAZARR -> "Bazarr" }) + c.notes).joinToString("  ·  "),
                             style = MaterialTheme.typography.labelSmall, color = Fm.TextFaint, maxLines = 3,
                         )
                         c.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = Fm.Accent) }
@@ -1421,7 +1421,7 @@ private fun LineSyncPanel(pc: PlayerController, a: SyncAssistant, onDone: () -> 
                 (if (com.finmax.ui.Device.touch) "Tap a line" else "Press OK on a line") + " the moment you hear it spoken. One line fixes a constant delay; a second line at least a minute later also fixes drift.",
                 style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
             )
-            Text("Points set: ${a.points.size}/2 · ${PlayerController.describe(pc.timing)}", style = MaterialTheme.typography.labelMedium, color = Fm.Accent)
+            Text("Points set: ${a.points.size}/2  ·  ${PlayerController.describe(pc.timing)}", style = MaterialTheme.typography.labelMedium, color = Fm.Accent)
             window.forEachIndexed { i, cue ->
                 val req = remember(cue) { FocusRequester() }
                 if (i == 0) LaunchedEffect(Unit) { delay(50); runCatching { req.requestFocus() } }

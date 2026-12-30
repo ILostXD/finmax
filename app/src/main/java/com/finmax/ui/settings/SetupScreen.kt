@@ -1,5 +1,6 @@
 package com.finmax.ui.settings
 
+import com.finmax.ui.components.fadeEdges
 import com.finmax.data.tabBarHere
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -107,7 +108,8 @@ fun SetupScreen() {
     val rows: @Composable (Modifier) -> Unit = { m ->
         turn(m) { i ->
             Box(Modifier.fillMaxSize(), contentAlignment = if (Device.narrow) Alignment.TopStart else Alignment.CenterStart) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val scroll = rememberScrollState()
+                Column(Modifier.fadeEdges(scroll).verticalScroll(scroll).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     pages[i].rows(st) { store.update(it) }
                 }
             }

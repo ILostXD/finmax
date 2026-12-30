@@ -1,5 +1,6 @@
 package com.finmax.ui.remote
 
+import com.finmax.ui.components.fadeEdges
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -170,7 +171,7 @@ fun RemoteScreen() {
                 if (low) Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Fm.SafeH), Arrangement.spacedBy(32.dp), Alignment.CenterVertically) {
                     if (film) Film(tv, nav) { tracks = true } else Buttons(tv)
                 } else Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Fm.SafeH, vertical = 16.dp),
+                    Modifier.weight(1f).fillMaxWidth().then(rememberScrollState().let { Modifier.fadeEdges(it).verticalScroll(it) }).padding(horizontal = Fm.SafeH, vertical = 16.dp),
                     Arrangement.spacedBy(if (Device.height < 720.dp) 14.dp else 24.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
                 ) {
                     if (film) Film(tv, nav) { tracks = true } else Buttons(tv)

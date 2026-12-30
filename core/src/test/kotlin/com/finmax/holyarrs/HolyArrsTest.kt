@@ -188,6 +188,45 @@ class HolyArrsTest {
         assertEquals(null to null, discover.details(bare(4)).let { it.overview to it.rating })
     }
 
+    @Test fun aTitleBringsItsLogoAndTrailer() = runBlocking {
+        signInAs()
+        fun film(id: Int) = SeerrItem(id, "movie", "M", "", null, null, null, null, 1)
+        server.on("GET metadata/movie/3", """{"tmdb_id":"3","kind":"movie","name":"M","logo":"https://image.tmdb.org/t/p/w500/l.png"}""")
+        server.on("GET metadata/movie/4", """{"tmdb_id":"4","kind":"movie","name":"N"}""")
+        assertEquals("https://image.tmdb.org/t/p/w500/l.png", discover.details(film(3)).logo)
+        assertNull(discover.details(film(4)).logo)
+        server.on("GET trailer/movie/3", """{"type":"hls","url":"https://video.test/a.m3u8","proxy_url":"/api/v1/trailer/stream/x/manifest.m3u8"}""")
+        val (direct, passedOn) = discover.trailer(film(3))
+        // Whoever is behind the trailer's own address must not see the sign-in.
+        assertEquals("https://video.test/a.m3u8" to emptyMap<String, String>(), direct.url to direct.headers)
+        assertEquals("http://tv.test:6262/api/v1/trailer/stream/x/manifest.m3u8" to mapOf("Authorization" to "Bearer tok"), passedOn.url to passedOn.headers)
+        server.on("GET trailer/movie/4", """{"type":"hls","url":"http://video.test/a.m3u8","proxy_url":"//elsewhere.test/x"}""")
+        assertTrue("nothing unsafe, and the sign-in goes nowhere else", discover.trailer(film(4)).isEmpty())
+    }
+
+    @Test fun aTitleBringsItsRottenTomatoesScore() = runBlocking {
+        signInAs()
+        server.on("GET extras/movie/3", """{"scores":[{"source":"imdb","value":8.1,"max":10,"votes":5000},{"source":"rt_audience","value":60,"max":100,"votes":900},{"source":"rt_critics","value":93,"max":100,"votes":80}]}""")
+        server.on("GET extras/show/5", """{"scores":[]}""")
+        assertEquals(93, discover.critics(SeerrItem(3, "movie", "M", "", null, null, null, null, 1)))
+        assertNull(discover.critics(show(5)))
+    }
+
+    @Test fun aForeignTitleBringsTheLogoOfItsOwnLanguage() = runBlocking {
+        signInAs()
+        fun foreign(id: Int, language: String, original: String) {
+            server.routes["GET metadata/show/$id"] = { call ->
+                val logo = if (call.headers["Accept-Language"] == language) ""","logo":"https://image.tmdb.org/t/p/w500/$language.png"""" else ""
+                HttpReply(200, """{"tmdb_id":"$id","kind":"show","name":"S","original_language":"$language","original_title":"$original"$logo}""", emptyList())
+            }
+        }
+        foreign(5, "tr", "Eşref Tek")
+        foreign(6, "ja", "サザエさん")
+        assertEquals("/tr.png", discover.details(show(5)).logoPath)
+        assertNull("a name nobody here can read stays text", discover.details(show(6)).logoPath)
+        assertEquals(1, server.sent("GET metadata/show/6").size)
+    }
+
     @Test fun anApprovedAskCannotBeTakenBack() = runBlocking {
         signInAs()
         server.on("GET metadata/movie/3", """{"tmdb_id":"3","kind":"movie","name":"M","ask":{"id":2,"state":"approved","mine":true}}""")

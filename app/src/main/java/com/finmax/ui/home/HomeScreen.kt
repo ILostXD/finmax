@@ -120,6 +120,7 @@ import com.finmax.ui.components.Hairline
 import com.finmax.ui.components.IconButton
 import com.finmax.ui.components.MessagePanel
 import com.finmax.ui.components.MetaLine
+import com.finmax.ui.components.texts
 import com.finmax.ui.components.NoAutoScroll
 import com.finmax.ui.components.Overline
 import com.finmax.ui.components.PillButton
@@ -1208,7 +1209,7 @@ private fun SlideInfo(item: BaseItemDto, repo: MediaRepository, right: Boolean) 
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            listOfNotNull(item.genres?.take(3)?.joinToString(", ")?.takeIf { it.isNotEmpty() }, item.productionYear?.toString()).joinToString("     "),
+            listOfNotNull(item.genres?.take(3)?.joinToString(", ")?.takeIf { it.isNotEmpty() }, item.productionYear?.toString()).joinToString("  ·  "),
             style = MaterialTheme.typography.labelMedium, color = Fm.TextDim, textAlign = align,
         )
         Spacer(Modifier.height(8.dp))
@@ -1233,47 +1234,35 @@ fun BigTitle(name: String, modifier: Modifier = Modifier, maxLines: Int = 2, tex
     Text(if (caps) name.uppercase() else name, style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = textAlign, modifier = modifier)
 }
 
-/** ★★★½☆ 7.4  │  2h 35m  │  PG-13 */
+/** ★★★½☆ 7.4 · 2h 35m · ends 20:12 · PG-13 */
 @Composable
-/** [ends]: "ends 20:12", shown after the runtime, joined by a dot. */
 fun RatingLine(item: BaseItemDto, modifier: Modifier = Modifier, ends: String? = null, /** The outlined tag at its end. */ tag: String? = item.officialRating) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        val parts = mutableListOf<@Composable () -> Unit>()
-        item.communityRating?.let { r ->
-            parts += {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val halves = (r.toDouble()).let { Math.round(it) }.toInt() // 0..10 half-stars
-                    repeat(5) { i ->
-                        val icon = when {
-                            halves >= (i + 1) * 2 -> Icons.Filled.Star
-                            halves == i * 2 + 1 -> Icons.AutoMirrored.Filled.StarHalf
-                            else -> Icons.Filled.StarBorder
-                        }
-                        Icon(icon, null, Modifier.size(13.dp), tint = Fm.Mist)
+    val parts = mutableListOf<@Composable () -> Unit>()
+    val (stars, critics) = com.finmax.ui.components.scores(item)
+    stars?.let { r ->
+        parts += {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                val halves = Math.round(r).toInt() // 0..10 half-stars
+                repeat(5) { i ->
+                    val icon = when {
+                        halves >= (i + 1) * 2 -> Icons.Filled.Star
+                        halves == i * 2 + 1 -> Icons.AutoMirrored.Filled.StarHalf
+                        else -> Icons.Filled.StarBorder
                     }
-                    Text("  %.1f".format(r), style = MaterialTheme.typography.labelMedium, color = Fm.Text)
+                    Icon(icon, null, Modifier.size(13.dp), tint = Fm.Mist)
                 }
+                Text("  %.1f".format(r), style = MaterialTheme.typography.labelMedium, color = Fm.Text)
             }
-        }
-        val runtime = item.runTimeTicks?.takeIf { it >= 600_000_000 }?.let { formatRuntime(it / 10_000) }
-            ?: item.childCount?.takeIf { item.type == BaseItemKind.SERIES }?.let { "$it Season${if (it == 1) "" else "s"}" }
-        runtime?.let {
-            parts += {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(it, style = MaterialTheme.typography.labelMedium, color = Fm.Text)
-                    if (ends != null) {
-                        Box(Modifier.size(3.dp).background(Fm.TextFaint, CircleShape))
-                        Text(ends, style = MaterialTheme.typography.labelMedium, color = Fm.TextDim)
-                    }
-                }
-            }
-        }
-        tag?.let { parts += { com.finmax.ui.components.Badge(it) } }
-        parts.forEachIndexed { i, p ->
-            if (i > 0) Hairline(Modifier.height(12.dp), vertical = true, alpha = 0.4f)
-            p()
         }
     }
+    critics?.let { parts += { Text(com.finmax.ui.components.tomatoes(it), style = MaterialTheme.typography.labelMedium, color = Fm.Text) } }
+    val runtime = item.runTimeTicks?.takeIf { it >= 600_000_000 }?.let { formatRuntime(it / 10_000) }
+        ?: item.childCount?.takeIf { item.type == BaseItemKind.SERIES }?.let { "$it Season${if (it == 1) "" else "s"}" }
+    runtime?.let {
+        parts += { Text(it, style = MaterialTheme.typography.labelMedium, color = Fm.Text) }
+        if (ends != null) parts += { Text(ends, style = MaterialTheme.typography.labelMedium, color = Fm.TextDim) }
+    }
+    com.finmax.ui.components.FactLine(parts, modifier, tag = tag?.let { { com.finmax.ui.components.Badge(it) } })
 }
 
 internal fun typeLabel(item: BaseItemDto) = when (item.type) {
@@ -1284,6 +1273,7 @@ internal fun typeLabel(item: BaseItemDto) = when (item.type) {
     else -> null
 }
 
+@Composable
 fun metaParts(item: BaseItemDto): List<String> = listOfNotNull(
     when (item.type) {
         BaseItemKind.MOVIE -> "Movie"
@@ -1297,8 +1287,7 @@ fun metaParts(item: BaseItemDto): List<String> = listOfNotNull(
     item.runTimeTicks?.takeIf { it >= 600_000_000 }?.let { formatRuntime(it / 10_000) },
     item.childCount?.takeIf { item.type == BaseItemKind.SERIES }?.let { "$it Season${if (it == 1) "" else "s"}" },
     item.officialRating,
-    item.communityRating?.let { "★ %.1f".format(it) },
-)
+) + com.finmax.ui.components.scores(item).texts()
 
 fun formatRuntime(ms: Long): String {
     val m = ms / 60_000

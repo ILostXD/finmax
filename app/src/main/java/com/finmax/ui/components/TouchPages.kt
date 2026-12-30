@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -72,13 +71,15 @@ fun posterWidth(tv: Dp): Dp = if (Device.touch) 148.dp else tv
 
 /**
  * Black over the top of a page that scrolls under its bar. It grows with [scrolled] (pixels) instead
- * of switching on, and eases out well below the bar, so no edge shows.
+ * of switching on, and eases out well below the bar, so no edge shows. [over] is the distance it takes: long
+ * under a big picture, short where text starts right below the bar. Settings scrolls only a little on most
+ * phones, and with the long one its black never came.
  */
 @Composable
-fun TopScrim(below: Dp = 124.dp, scrolled: () -> Int) {
+fun TopScrim(below: Dp = 124.dp, over: Dp = 260.dp, scrolled: () -> Int) {
     Box(
         Modifier.fillMaxWidth().height(Device.top + below).graphicsLayer {
-            val t = (scrolled() / 260.dp.toPx()).coerceIn(0f, 1f)
+            val t = (scrolled() / over.toPx()).coerceIn(0f, 1f)
             alpha = t * t * (3f - 2f * t)
         }.background(
             Brush.verticalGradient(
@@ -90,6 +91,7 @@ fun TopScrim(below: Dp = 124.dp, scrolled: () -> Int) {
 }
 
 private const val Far = 10_000
+private val ShortScrim = 48.dp
 
 /** Pixels scrolled, for [TopScrim]; past the first item only "far" matters. */
 fun LazyListState.scrolled() = if (firstVisibleItemIndex > 0) Far else firstVisibleItemScrollOffset
@@ -108,43 +110,72 @@ fun BarPage(tab: Route.Tab, scrolled: () -> Int, modifier: Modifier = Modifier, 
     if (!Device.touch) Column(modifier.fillMaxSize()) { TopBar(tab); content(0.dp) }
     else Box(modifier.fillMaxSize()) {
         content(TouchBarHeight)
-        TopScrim(scrolled = scrolled)
+        TopScrim(over = ShortScrim, scrolled = scrolled)
         if (bar != null) bar() else TopBar(tab)
     }
 }
 
 /** The same for touch pages without a bar: just the Back button, always in reach. */
 @Composable
-fun BackBar(scrolled: () -> Int) {
-    TopScrim(scrolled = scrolled)
+fun BackBar(over: Dp = ShortScrim, scrolled: () -> Int) {
+    TopScrim(over = over, scrolled = scrolled)
     BackButton(Modifier.padding(start = Fm.SafeH, top = Device.top + 8.dp))
 }
 
-/** A row on the TV; on touch devices it wraps onto more lines when the window is too narrow. */
+/** A row on the TV; on touch devices it wraps onto more lines when the window is too narrow, and never leaves one alone on the last. */
 @Composable
 fun WrapRow(modifier: Modifier = Modifier, gap: Dp = 10.dp, lineGap: Dp = 10.dp, align: Alignment.Vertical = Alignment.CenterVertically, center: Boolean = false, content: @Composable () -> Unit) {
-    if (Device.touch) FlowRow(modifier, if (center) Arrangement.spacedBy(gap, Alignment.CenterHorizontally) else Arrangement.spacedBy(gap), Arrangement.spacedBy(lineGap), itemVerticalAlignment = align) { content() }
-    else Row(modifier, Arrangement.spacedBy(gap), align) { content() }
+    if (!Device.touch) return Row(modifier, Arrangement.spacedBy(gap), align) { content() }
+    androidx.compose.ui.layout.Layout(content, modifier) { parts, limits ->
+        val space = gap.roundToPx()
+        val all = parts.map { it.measure(limits.copy(minWidth = 0, minHeight = 0)) }
+        fun wide(line: List<androidx.compose.ui.layout.Placeable>) = line.sumOf { it.width } + (line.size - 1).coerceAtLeast(0) * space
+        val lines = mutableListOf<MutableList<androidx.compose.ui.layout.Placeable>>()
+        all.forEach { p -> lines.lastOrNull()?.takeIf { wide(it) + space + p.width <= limits.maxWidth }?.add(p) ?: lines.add(mutableListOf(p)) }
+        if (lines.size > 1 && lines.last().size == 1 && lines[lines.size - 2].size > 2) {
+            val before = lines[lines.size - 2]
+            if (before.last().width + space + lines.last()[0].width <= limits.maxWidth) lines.last().add(0, before.removeAt(before.lastIndex))
+        }
+        val heights = lines.map { l -> l.maxOf { it.height } }
+        val w = (lines.maxOfOrNull { wide(it) } ?: 0).coerceIn(limits.minWidth, limits.maxWidth)
+        layout(w, (heights.sum() + (lines.size - 1).coerceAtLeast(0) * lineGap.roundToPx()).coerceIn(limits.minHeight, limits.maxHeight)) {
+            var y = 0
+            lines.forEachIndexed { n, line ->
+                var x = if (center) (w - wide(line)) / 2 else 0
+                line.forEach { it.place(x, y + align.align(it.height, heights[n])); x += it.width + space }
+                y += heights[n] + lineGap.roundToPx()
+            }
+        }
+    }
 }
 
-/** One outlined [tag] after the facts, with a line between; where it doesn't fit beside them it goes below, without the line. */
+/**
+ * Labels over their values, side by side. On a narrow window they stay on one line: the first ones, which the
+ * page also says elsewhere, make room, and the last of what is left is cut short.
+ */
 @Composable
-fun WithTag(tag: String, modifier: Modifier = Modifier, facts: @Composable () -> Unit) = androidx.compose.ui.layout.Layout(
-    { Box { facts() }; Hairline(Modifier.height(12.dp), vertical = true, alpha = 0.4f); Badge(tag) }, modifier,
-) { parts, limits ->
-    val (words, line, badge) = parts.map { it.measure(limits.copy(minWidth = 0, minHeight = 0)) }
-    val gap = 10.dp.roundToPx()
-    val start = if (words.width == 0) 0 else words.width + 2 * gap + line.width
-    if (start + badge.width <= limits.maxWidth) {
-        val h = maxOf(words.height, badge.height)
-        layout(start + badge.width, h) {
-            words.place(0, (h - words.height) / 2)
-            if (start > 0) line.place(words.width + gap, (h - line.height) / 2)
-            badge.place(start, (h - badge.height) / 2)
+fun FactRow(facts: List<Pair<String, String>>, modifier: Modifier = Modifier, max: Dp = 200.dp) {
+    val cells = @Composable {
+        facts.forEach { (label, value) ->
+            Column(Modifier.widthIn(max = max)) {
+                Overline(label)
+                Text(value, style = MaterialTheme.typography.bodySmall, color = Fm.Text, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
         }
-    } else {
-        val down = words.height + 8.dp.roundToPx()
-        layout(maxOf(words.width, badge.width), down + badge.height) { words.place(0, 0); badge.place(0, down) }
+    }
+    if (!Device.touch) return Row(modifier, Arrangement.spacedBy(28.dp), Alignment.Top) { cells() }
+    androidx.compose.ui.layout.Layout(cells, modifier) { parts, limits ->
+        val gap = 28.dp.roundToPx()
+        fun wide(m: androidx.compose.ui.layout.Measurable) = minOf(m.maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity), max.roundToPx())
+        var shown = parts
+        while (shown.size > 2 && shown.sumOf { wide(it) } + (shown.size - 1) * gap > limits.maxWidth) shown = shown.drop(1)
+        var x = 0
+        val placed = shown.mapIndexed { i, m ->
+            val left = limits.maxWidth - x
+            val p = m.measure(androidx.compose.ui.unit.Constraints(maxWidth = if (i < shown.lastIndex && wide(m) + gap + wide(shown[i + 1]) > left) minOf(wide(m), left / 2) else left.coerceAtLeast(0)))
+            (p to x).also { x += p.width + gap }
+        }
+        layout((x - gap).coerceIn(0, limits.maxWidth), placed.maxOfOrNull { it.first.height } ?: 0) { placed.forEach { (p, at) -> p.place(at, 0) } }
     }
 }
 
@@ -198,7 +229,7 @@ private fun TouchHero(slides: List<HeroSlide>, stretch: Stretch) {
                 ) {
                     Overline(s.overline)
                     TouchTitle(s.title, s.logo, center = narrow, max = if (Device.height < 480.dp) 64.dp else 96.dp)
-                    MetaLine(s.facts, color = Fm.Text, badge = s.badge)
+                    if (s.facts.isNotEmpty() || s.badge != null) MetaLine(s.facts, color = Fm.Text, badge = s.badge)
                     if (!narrow && Device.height >= 480.dp) Text(s.overview, style = MaterialTheme.typography.bodyLarge, color = Fm.TextDim, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { s.actions() }
                 }
@@ -286,7 +317,7 @@ fun TouchTitlePage(
         // Behind buttons in the bar the page is hidden completely, or its text shows through them.
         val solid by androidx.compose.animation.core.animateFloatAsState(if (buttons != null && dock.docked) 1f else 0f, tween(260), label = "solid")
         Box(Modifier.fillMaxWidth().height(Device.top + 92.dp).graphicsLayer { alpha = solid }.background(Brush.verticalGradient(0f to Fm.Bg, 0.62f to Fm.Bg, 1f to Color.Transparent)))
-        BackBar { shift }
+        BackBar(over = 260.dp) { shift }
         Box(Modifier.align(Alignment.TopEnd).padding(end = Fm.SafeH, top = Device.top + 8.dp)) {
             androidx.compose.animation.AnimatedVisibility(!dock.docked, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(tween(120))) { corner() }
         }

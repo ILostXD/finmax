@@ -184,7 +184,7 @@ fun Popover(
             Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(start = 14.dp, bottom = 18.dp))
             if (footer == null) content()
             else {
-                Box(Modifier.weight(1f)) { content() }
+                Column(Modifier.weight(1f)) { content() }
                 Box(Modifier.align(Alignment.End).padding(top = 16.dp)) { footer() }
             }
         }
@@ -271,7 +271,8 @@ private fun Sheet(title: String, footer: (@Composable () -> Unit)?, content: @Co
                 Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp).width(36.dp).height(4.dp).background(Color.White.copy(alpha = 0.4f), ButtonShape))
                 Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 14.dp))
             }
-            Box(Modifier.weight(1f, fill = false).padding(horizontal = 8.dp)) { content() }
+            // A column, like the TV's menu: in a box, a menu made of several parts had them on top of each other.
+            Column(Modifier.weight(1f, fill = false).padding(horizontal = 8.dp)) { content() }
             if (footer != null) Box(Modifier.align(Alignment.End).padding(top = 12.dp, end = 16.dp)) { footer() }
         }
     }

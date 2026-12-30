@@ -312,8 +312,10 @@ private val logoShapes = HashMap<String, Float>()
 @Composable
 fun TitleLogo(url: String, name: String?, maxWidth: Dp, maxHeight: Dp, modifier: Modifier = Modifier) {
     var shape by remember(url) { mutableStateOf(logoShapes[url]) }
+    var broken by remember(url) { mutableStateOf(false) }
+    if (broken) return com.finmax.ui.home.BigTitle(name.orEmpty(), modifier)
     AsyncImage(
-        url, name, contentScale = ContentScale.Fit,
+        url, name, contentScale = ContentScale.Fit, onError = { broken = true },
         onSuccess = {
             val s = it.painter.intrinsicSize
             if (s.isSpecified && s.height > 0f) { logoShapes[url] = s.width / s.height; shape = s.width / s.height }

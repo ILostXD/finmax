@@ -1,5 +1,6 @@
 package com.finmax.ui.detail
 
+import androidx.compose.animation.animateContentSize
 import com.finmax.ui.components.Ic
 import com.finmax.ui.components.friendlyError
 
@@ -248,7 +249,7 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
     val scope = rememberCoroutineScope()
     /** Closes the open menu and gives the focus back to the button that opened it, not to Play. */
     fun closeMenu() {
-        val button = if (menu == DetailMenu.TRACKS) "tracks" else "more"
+        val button = when (menu) { DetailMenu.TRACKS -> "tracks"; DetailMenu.TEXT -> "read"; else -> "more" }
         menu = null
         scope.launch {
             delay(50) // the menu's focus falls to Play as it goes, which would be remembered instead
@@ -335,7 +336,7 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
             false
         },
     ) {
-      Box(Modifier.fillMaxSize().popoverBlur(menuOpen, if (menu == DetailMenu.REPORT) com.finmax.ui.components.ReportWidth else 380.dp)) {
+      Box(Modifier.fillMaxSize().popoverBlur(menuOpen, when (menu) { DetailMenu.REPORT -> com.finmax.ui.components.ReportWidth; DetailMenu.TEXT -> com.finmax.ui.components.ReadWidth; else -> 380.dp })) {
         GlassBackdrop(
             repo.backdrop(item), soft = repo.backdrop(item, 320), dim = dim * (1f - leave.value), clear = leave.value,
             live = true, frost = frost * (1f - leave.value),
@@ -360,12 +361,14 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
                 ) {
                     Header(item)
                     Spacer(Modifier.weight(1f))
-                    TitleBlock(item, repo, cast.take(3).mapNotNull { it.name })
+                    var cut by remember(item.id) { mutableStateOf(false) }
+                    TitleBlock(item, repo, cast.take(3).mapNotNull { it.name }, onCut = { cut = it })
                     Spacer(Modifier.height(20.dp))
                     com.finmax.ui.components.WrapRow(Modifier.arrive("actions")) {
                         ActionButtons(item, state, playTarget, isSeries, isPlayable, playlistId, onMenu = { menu = it }, onEpisodes = {
                             scope.launch { state.list.animateScrollToItem(1) }
                         })
+                        if (cut) GhostButton("Read more", { menu = DetailMenu.TEXT }, Modifier.focusMemory("read"))
                     }
                     NextEpisode(playTarget, isSeries)
                     playTarget?.progress?.let { p -> LeftToWatch(playTarget, p) }
@@ -413,7 +416,7 @@ internal fun Detail(item: BaseItemDto, state: DetailState, repo: MediaRepository
 }
 
 /** The panels a title's page opens over itself. */
-private enum class DetailMenu { TRACKS, MORE, PLAYLIST, REPORT }
+private enum class DetailMenu { TRACKS, MORE, PLAYLIST, REPORT, TEXT }
 
 @Composable
 private fun DetailMenus(
@@ -424,6 +427,7 @@ private fun DetailMenus(
     when (open) {
         DetailMenu.TRACKS -> TrackPicker(item, state, onDone = close)
         DetailMenu.MORE -> MorePanel(item, state, repo, playTarget, playlistId, onMenu, close)
+        DetailMenu.TEXT -> com.finmax.ui.components.ReadPanel(item.name ?: "", item.overview ?: "")
         DetailMenu.PLAYLIST -> PlaylistPicker(item, repo, onDone = close)
         DetailMenu.REPORT -> {
             val file = item.mediaSources?.let { all -> all.firstOrNull { it.id == state.mediaSourceId } ?: all.firstOrNull() }
@@ -432,12 +436,28 @@ private fun DetailMenus(
     }
 }
 
-/** No previews on mobile data, and no sound from one while music plays or the phone is on silent. */
-private fun onMobileData(c: android.content.Context) =
-    c.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+/** Whether a page may play its video on this connection: not on mobile data, unless Settings allows it. */
+internal fun mayPlayHere(c: android.content.Context) = FinmaxApp.instance.settings.current.videoOnMobileData ||
+    c.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered != true
 
-private fun shouldStayQuiet(c: android.content.Context) = c.getSystemService(android.media.AudioManager::class.java)
+/** No sound from a page's video while music plays or the phone is on silent. */
+internal fun shouldStayQuiet(c: android.content.Context) = c.getSystemService(android.media.AudioManager::class.java)
     ?.let { it.isMusicActive || it.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL } == true
+
+/** Sound on or off for the video in a title's picture. [quiet]: it started silent, because the phone is. */
+@Composable
+internal fun SoundButton(visible: Boolean, quiet: Boolean, onTouched: () -> Unit) {
+    val settings by FinmaxApp.instance.settings.state.collectAsState()
+    val on = settings.detailVideoSound && !quiet
+    androidx.compose.animation.AnimatedVisibility(visible, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
+        Box(Modifier.background(Fm.Bg.copy(alpha = 0.45f), CircleShape)) {
+            IconButton(if (on) Ic.Volume else Ic.VolumeOff, if (on) "Turn sound off" else "Turn sound on", {
+                onTouched()
+                FinmaxApp.instance.settings.update { it.copy(detailVideoSound = !on) }
+            })
+        }
+    }
+}
 
 /**
  * The details page on a phone or tablet: the TV page's parts, stacked in one scroll. The film plays in the
@@ -455,7 +475,7 @@ private fun TouchDetail(
     val isSeries = item.type == BaseItemKind.SERIES
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings by FinmaxApp.instance.settings.state.collectAsState()
-    val video = settings.detailVideo != DetailVideo.OFF && !remember { onMobileData(context) }
+    val video = settings.detailVideo != DetailVideo.OFF && remember { mayPlayHere(context) }
     val film = video && playTarget === item && !state.handedOff && settings.detailVideo == DetailVideo.CLIPS &&
         item.mediaSources?.firstOrNull()?.supportsDirectPlay != false
     val fromMs = ((item.userData?.playbackPositionTicks ?: 0) / 10_000 - settings.resumeRewindSec * 1000L).coerceAtLeast(0)
@@ -478,15 +498,7 @@ private fun TouchDetail(
             handOffMs = 0, onHandOff = { go: () -> Long -> running = go }.takeIf { film }, muted = quiet,
         )
     }, corner = {
-        val on = settings.detailVideoSound && !quiet
-        androidx.compose.animation.AnimatedVisibility(running != null && !scrolled, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
-            Box(Modifier.background(Fm.Bg.copy(alpha = 0.45f), CircleShape)) {
-                IconButton(if (on) Ic.Volume else Ic.VolumeOff, if (on) "Turn sound off" else "Turn sound on", {
-                    quiet = false
-                    FinmaxApp.instance.settings.update { it.copy(detailVideoSound = !on) }
-                })
-            }
-        }
+        SoundButton(running != null && !scrolled, quiet) { quiet = false }
     }, buttons = {
         ActionButtons(
             item, state, playTarget, isSeries,
@@ -644,7 +656,7 @@ private fun Header(item: BaseItemDto, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun TitleBlock(item: BaseItemDto, repo: MediaRepository, starring: List<String>, actions: (@Composable () -> Unit)? = null) {
+private fun TitleBlock(item: BaseItemDto, repo: MediaRepository, starring: List<String>, onCut: (Boolean) -> Unit = {}, actions: (@Composable () -> Unit)? = null) {
     val narrow = com.finmax.ui.Device.narrow
     val logo = remember(item.id) { if (item.type == BaseItemKind.EPISODE) null else repo.logo(item) }
     Column(Modifier.width(if (com.finmax.ui.Device.touch) 760.dp else 600.dp)) {
@@ -664,8 +676,7 @@ private fun TitleBlock(item: BaseItemDto, repo: MediaRepository, starring: List<
         val own = narrow && tags.size > 1
         com.finmax.ui.components.WrapRow(Modifier.arrive("rating"), lineGap = 8.dp) {
             val alone = tags.singleOrNull().takeIf { narrow }
-            if (alone != null) com.finmax.ui.components.WithTag(alone) { RatingLine(item, ends = endsAt(item), tag = null) }
-            else RatingLine(item, ends = endsAt(item), tag = item.officialRating.takeIf { !narrow })
+            RatingLine(item, ends = endsAt(item), tag = if (narrow) alone else item.officialRating)
             if (!narrow) techBadges(item).forEach { Badge(it) }
         }
         if (own) {
@@ -675,10 +686,9 @@ private fun TitleBlock(item: BaseItemDto, repo: MediaRepository, starring: List<
         item.taglines?.firstOrNull()?.let {
             Text(it, style = MaterialTheme.typography.titleMedium, color = Fm.Text, modifier = Modifier.arrive("tagline").padding(top = 12.dp))
         }
-        item.overview?.takeIf { it.isNotBlank() }?.let { Text(
-            it, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
-            maxLines = if (com.finmax.ui.Device.touch) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.arrive("overview").padding(top = 6.dp).width(560.dp),
-        ) }
+        item.overview?.takeIf { it.isNotBlank() }?.let {
+            com.finmax.ui.components.LongText(it, if (com.finmax.ui.Device.touch) 4 else 3, Modifier.arrive("overview").padding(top = 6.dp).width(560.dp).animateContentSize(), onCut)
+        }
         Facts(item, starring, Modifier.arrive("facts").padding(top = 14.dp))
     }
 }
@@ -711,16 +721,7 @@ private fun Facts(item: BaseItemDto, starring: List<String>, modifier: Modifier 
         item.studios?.firstOrNull()?.name?.let { (if (item.type == BaseItemKind.SERIES) "Network" else "Studio") to it },
     ).take(3)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (top.isNotEmpty()) {
-            com.finmax.ui.components.WrapRow(gap = 28.dp, align = Alignment.Top) {
-                top.forEach { (label, value) ->
-                    Column(Modifier.widthIn(max = 200.dp)) {
-                        Overline(label)
-                        Text(value, style = MaterialTheme.typography.bodySmall, color = Fm.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
+        if (top.isNotEmpty()) com.finmax.ui.components.FactRow(top)
         if (starring.isNotEmpty()) {
             Column {
                 Overline("Starring")
@@ -964,7 +965,7 @@ private fun TrackPicker(item: BaseItemDto, state: DetailState, onDone: () -> Uni
             items(streams.filter { it.type == MediaStreamType.SUBTITLE }, key = { "s" + it.index }) { s ->
                 val selected = (state.subtitleIndex ?: source?.defaultSubtitleStreamIndex) == s.index
                 PopoverItem(
-                    listOfNotNull(s.displayTitle ?: s.language, "external".takeIf { s.isExternal }).joinToString(" · "),
+                    listOfNotNull(s.displayTitle ?: s.language, "external".takeIf { s.isExternal }).joinToString("  ·  "),
                     { state.subtitleIndex = s.index }, primary = selected, modifier = Modifier.fillMaxWidth(),
                 )
             }

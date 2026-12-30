@@ -51,6 +51,7 @@ import com.finmax.data.DetailVideo
 import com.finmax.ui.LocalEntry
 import com.finmax.ui.LocalNav
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -104,6 +105,9 @@ fun AmbientVideo(
     fit: Float = 0f,
     handOffMs: Long = HAND_OFF_MS,
     muted: Boolean = false,
+    /** Plays the first of these that works instead of anything of [item]'s own (a title that isn't in the library). */
+    trailer: (suspend () -> List<com.finmax.data.TrailerStream>)? = null,
+    onShown: (Boolean) -> Unit = {},
     carryOver: () -> Boolean = { false },
 ) {
     if (LocalInspectionMode.current) return // previews and screenshot tests: artwork only
@@ -134,6 +138,8 @@ fun AmbientVideo(
     var snapIn by remember { mutableStateOf(false) }
     var texture by remember { mutableStateOf<TextureView?>(null) }
     var shown by remember { mutableStateOf(false) }
+    var waits by remember { mutableStateOf(false) }
+    var gaveWay by remember { mutableStateOf(false) }
     var aspect by remember { mutableFloatStateOf(16f / 9f) }
     val alpha by animateFloatAsState(
         if (shown && playing) 1f else 0f,
@@ -145,13 +151,13 @@ fun AmbientVideo(
         if (!live) return@DisposableEffect onDispose { }
         val parked = PreviewHandOff.take(item.id)
         adopted = parked
-        val p = parked?.player ?: newPlayer(context, app, sound)
+        val p = parked?.player ?: newPlayer(context, app, sound, online = trailer != null)
         p.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (size.width > 0 && size.height > 0) aspect = size.width * size.pixelWidthHeightRatio / size.height
             }
             override fun onPlayerError(error: PlaybackException) { shown = false }
-            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) shown = false }
+            override fun onPlaybackStateChanged(state: Int) { waits = state == Player.STATE_BUFFERING; if (state == Player.STATE_ENDED) shown = false }
         })
         player = p
         onDispose {
@@ -207,7 +213,12 @@ fun AmbientVideo(
                 }
                 return@withContext
             }
-            delay(settleMs)
+            val found = if (trailer == null) null else kotlinx.coroutines.coroutineScope {
+                val looking = async { runCatching { trailer() }.getOrDefault(emptyList()) } // looked up while the page settles
+                delay(settleMs)
+                looking.await()
+            }
+            if (found == null) delay(settleMs)
             /** Buffers paused, waits to be revealed, then plays; false if this file can't play here. */
             suspend fun begin(): Boolean {
                 p.playWhenReady = false
@@ -216,6 +227,13 @@ fun AmbientVideo(
                 snapshotFlow { revealNow }.first { it }
                 p.playWhenReady = true
                 return p.awaitState { it.isPlaying }
+            }
+            if (found != null) {
+                for (s in found) {
+                    p.setMediaSource(trailerSource(app, s))
+                    if (begin()) { shown = true; break }
+                }
+                return@withContext
             }
             val repo = app.repo
             if (resumeMs != null) {
@@ -229,9 +247,9 @@ fun AmbientVideo(
                 }
                 return@withContext
             }
-            val trailer = runCatching { repo.localTrailers(item.id).firstOrNull() }.getOrNull()
-            if (trailer != null) {
-                p.setMediaItem(MediaItem.fromUri(repo.staticStreamUrl(trailer.id)))
+            val own = runCatching { repo.localTrailers(item.id).firstOrNull() }.getOrNull()
+            if (own != null) {
+                p.setMediaItem(MediaItem.fromUri(repo.staticStreamUrl(own.id)))
                 if (begin()) shown = true
                 return@withContext
             }
@@ -256,6 +274,38 @@ fun AmbientVideo(
         }
     }
 
+    LaunchedEffect(shown) { onShown(shown) }
+    // A trailer that gets stuck on the way here gives its place back to the artwork until it can go on.
+    LaunchedEffect(player, waits) {
+        if (trailer == null) return@LaunchedEffect
+        if (waits) {
+            if (!shown) return@LaunchedEffect
+            delay(3_000)
+            gaveWay = true
+            shown = false
+        } else if (gaveWay) {
+            gaveWay = false
+            if (player?.playbackState == Player.STATE_READY) shown = true
+        }
+    }
+    // A trailer's own black bars are moved out of the picture. Looked for only until they are found.
+    var barless by remember { mutableFloatStateOf(1f) }
+    val zoom by animateFloatAsState(barless, tween(900), label = "bars")
+    LaunchedEffect(shown) {
+        if (trailer == null || !shown || barless > 1f) return@LaunchedEffect
+        val bars = com.finmax.data.BlackBars()
+        val small = android.graphics.Bitmap.createBitmap(32, 90, android.graphics.Bitmap.Config.ARGB_8888)
+        val row = IntArray(32)
+        repeat(40) {
+            delay(500)
+            val view = texture?.takeIf { it.isAvailable } ?: return@repeat
+            view.getBitmap(small)
+            bars.look(List(90) { y ->
+                small.getPixels(row, 0, 32, 0, y, 32, 1)
+                row.maxOf { c -> maxOf(c shr 16 and 255, c shr 8 and 255, c and 255) }
+            })?.let { barless = it; return@LaunchedEffect }
+        }
+    }
     LaunchedEffect(player, sound) { player?.volume = if (sound) 1f else 0f }
     LaunchedEffect(player, playing) { player?.playWhenReady = playing }
 
@@ -270,14 +320,41 @@ fun AmbientVideo(
                 }
             },
             // Faded by Compose, not View.alpha: GlassBackdrop(live) records this view, and a recording ignores View.alpha.
-            modifier = Modifier.cover(aspect, fit).graphicsLayer { this.alpha = alpha },
+            modifier = Modifier.cover(aspect, fit).graphicsLayer { this.alpha = alpha; scaleX = zoom; scaleY = zoom },
         )
     }
 }
 
+/** The trailer of a Discover title, in its page's picture. */
+@Composable
+fun TrailerVideo(title: com.finmax.data.SeerrItem, playing: Boolean, muted: Boolean = false, onShown: (Boolean) -> Unit = {}) {
+    val stand = remember(title.key) { BaseItemDto(id = java.util.UUID.nameUUIDFromBytes("trailer/${title.key}".toByteArray()), type = BaseItemKind.TRAILER) }
+    AmbientVideo(stand, playing, muted = muted, trailer = { FinmaxApp.instance.discover.trailer(title) }, onShown = onShown)
+}
+
+private var trailerHttp: okhttp3.OkHttpClient? = null
+
+/** YouTube now and then leaves a request without an answer: give up on it soon, so the player asks again. */
+private fun trailerHttp(app: FinmaxApp) = trailerHttp ?: app.http.newBuilder()
+    .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS).readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+    .build().also { trailerHttp = it }
+
+/**
+ * A trailer comes from YouTube's servers, so it gets a loader of its own: the players' usual one signs in to
+ * Jellyfin with every request. The stream's own sign-in goes only to the server it belongs to.
+ */
+@OptIn(UnstableApi::class)
+private fun trailerSource(app: FinmaxApp, s: com.finmax.data.TrailerStream): androidx.media3.exoplayer.source.MediaSource {
+    val home = android.net.Uri.parse(s.url).run { "$scheme://$authority" }
+    val loader = androidx.media3.datasource.ResolvingDataSource.Factory(OkHttpDataSource.Factory(trailerHttp(app))) { spec ->
+        if (spec.uri.run { "$scheme://$authority" } == home) spec.withAdditionalHeaders(s.headers) else spec
+    }
+    return androidx.media3.exoplayer.hls.HlsMediaSource.Factory(loader).createMediaSource(MediaItem.fromUri(s.url))
+}
+
 /** A light player for background video: FFmpeg audio (the device decodes no AC3/E-AC3/DTS), stereo, small buffers. */
 @OptIn(UnstableApi::class)
-private fun newPlayer(context: android.content.Context, app: FinmaxApp, sound: Boolean): ExoPlayer {
+private fun newPlayer(context: android.content.Context, app: FinmaxApp, sound: Boolean, online: Boolean = false): ExoPlayer {
     val repo = app.repo
     val renderers = object : DefaultRenderersFactory(context) {
         // Fold surround tracks to stereo here: left to the device mixer, 5.1 previews came out silent.
@@ -309,8 +386,9 @@ private fun newPlayer(context: android.content.Context, app: FinmaxApp, sound: B
                 com.finmax.playback.FinmaxExtractors(),
             ),
         )
-        // Small buffers: start fast and stay light next to the UI on a 2 GB device.
-        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(2_500, 10_000, 1_000, 1_000).build())
+        // Small buffers: start fast and stay light next to the UI on a 2 GB device. What comes from the internet
+        // needs more in hand: with 2.5 s, one lost request froze the trailer.
+        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(if (online) 15_000 else 2_500, if (online) 30_000 else 10_000, 1_000, 1_000).build())
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), false)
         .build()
     p.volume = if (sound) 1f else 0f

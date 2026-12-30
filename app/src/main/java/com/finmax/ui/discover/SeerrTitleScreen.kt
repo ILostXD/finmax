@@ -1,5 +1,6 @@
 package com.finmax.ui.discover
 
+import androidx.compose.animation.animateContentSize
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -49,6 +50,8 @@ import com.finmax.data.SeerrPerson
 import com.finmax.data.seerrStatusLabel
 import com.finmax.data.withDashes
 import com.finmax.ui.LocalNav
+import com.finmax.ui.components.texts
+import com.finmax.ui.components.scores
 import com.finmax.ui.components.Badge
 import com.finmax.ui.components.FocusTile
 import com.finmax.ui.components.GhostButton
@@ -81,6 +84,7 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
     val seerr = FinmaxApp.instance.discover
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
+    val entry = com.finmax.ui.LocalEntry.current
     var details by remember { mutableStateOf<SeerrDetails?>(null) }
     val similar = remember { mutableStateListOf<SeerrItem>() }
     // What is still being asked for stands there as a skeleton; what turned out not to exist leaves no gap.
@@ -149,45 +153,48 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
     val touch = com.finmax.ui.Device.touch
     // The button below names every other status itself.
     val tags = listOfNotNull(d?.certification, if (watchable) seerrStatusLabel(status) else null)
+    // Where the logo is still to come, all the words wait for it and rise together, instead of some of them jumping in late.
+    val waiting = looking && seerr.hasLogos
+    val overview = item.overview.ifBlank { d?.overview.orEmpty() }
+    /** On the TV the whole text opens beside the page. */
+    var cut by remember { mutableStateOf(false) }
+    var reading by remember { mutableStateOf(false) }
     val words = @Composable {
         Column(Modifier.width(640.dp)) {
-            BigTitle(item.title, Modifier.arrive("name"), maxLines = if (touch) 3 else 2, scale = if (com.finmax.ui.Device.narrow) 0.85f else 1.2f)
-            Spacer(Modifier.height(4.dp))
-            val line = @Composable {
+            val logo = item.logo ?: d?.logo
+            when {
+                logo != null -> com.finmax.ui.components.TitleLogo(logo, item.title, 420.dp, 104.dp, Modifier.arrive("logo"))
+                // The name standing in for the logo would jump into another shape.
+                waiting -> com.finmax.ui.components.Bone(Modifier.size(if (com.finmax.ui.Device.narrow) 260.dp else 380.dp, 84.dp), androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                else -> BigTitle(item.title, Modifier.arrive("name"), maxLines = if (touch) 3 else 2, scale = if (com.finmax.ui.Device.narrow) 0.85f else 1.2f)
+            }
+            // Capitals leave room under the text that a logo doesn't.
+            Spacer(Modifier.height(if (logo != null) 14.dp else 4.dp))
+            val own = com.finmax.ui.Device.narrow && tags.size > 1 // several tags have a line of their own on a phone
+            if (waiting) com.finmax.ui.components.Bone(Modifier.padding(vertical = 5.dp).size(250.dp, 12.dp))
+            else com.finmax.ui.components.WrapRow(Modifier.arrive("rating"), lineGap = 8.dp) {
                 MetaLine(
-                    listOfNotNull(
-                        (item.rating ?: d?.rating)?.let { "★ %.1f".format(it) },
+                    scores(item, item.rating ?: d?.rating).texts() + listOfNotNull(
                         item.year,
                         d?.runtimeMin?.takeIf { item.isMovie }?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" },
                         d?.seasons?.size?.takeIf { it > 0 }?.let { if (it == 1) "1 season" else "$it seasons" },
                     ) + d?.genres.orEmpty().take(2),
-                    color = Fm.Text,
+                    color = Fm.Text, badge = tags.firstOrNull().takeIf { !own },
                 )
+                if (!own) tags.drop(1).forEach { Badge(it) }
             }
-            val alone = tags.singleOrNull().takeIf { com.finmax.ui.Device.narrow }
-            if (alone != null) com.finmax.ui.components.WithTag(alone, Modifier.arrive("rating"), line)
-            else com.finmax.ui.components.WrapRow(Modifier.arrive("rating"), lineGap = 8.dp) { line(); if (!com.finmax.ui.Device.narrow) tags.forEach { Badge(it) } }
-            if (com.finmax.ui.Device.narrow && tags.size > 1) com.finmax.ui.components.WrapRow(Modifier.arrive("tags").padding(top = 10.dp), gap = 8.dp, lineGap = 8.dp) { tags.forEach { Badge(it) } }
-            d?.tagline?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = Fm.Text, modifier = Modifier.padding(top = 12.dp)) }
+            if (own) com.finmax.ui.components.WrapRow(Modifier.arrive("tags").padding(top = 10.dp), gap = 8.dp, lineGap = 8.dp) { tags.forEach { Badge(it) } }
+            d?.tagline?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = Fm.Text, modifier = Modifier.arrive("tagline").padding(top = 12.dp)) }
                 ?: if (looking) com.finmax.ui.components.Bone(Modifier.padding(top = 16.dp).size(230.dp, 16.dp)) else Unit
-            val overview = item.overview.ifBlank { d?.overview.orEmpty() }
-            if (overview.isNotBlank()) Text(
-                overview, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim,
-                maxLines = if (touch) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.arrive("overview").padding(top = 6.dp).width(580.dp),
+            if (overview.isNotBlank() && !waiting) com.finmax.ui.components.LongText(
+                overview, 4, Modifier.arrive("overview").padding(top = 6.dp).width(580.dp).then(if (touch) Modifier.animateContentSize() else Modifier), onCut = { cut = it },
             ) else if (looking) com.finmax.ui.components.BoneLines(1f, 0.96f, 0.6f, modifier = Modifier.padding(top = 14.dp).width(580.dp))
             val facts = listOfNotNull(
                 d?.director?.let { "Director" to it },
-                d?.cast?.takeIf { it.isNotEmpty() }?.let { c -> "Starring" to c.take(3).joinToString(" · ") { it.name } },
+                d?.cast?.takeIf { it.isNotEmpty() }?.let { c -> "Starring" to c.take(3).joinToString("  ·  ") { it.name } },
             )
             if (looking) com.finmax.ui.components.BoneFacts(Modifier.padding(top = 18.dp))
-            if (facts.isNotEmpty()) com.finmax.ui.components.WrapRow(Modifier.padding(top = 14.dp), gap = 28.dp, align = Alignment.Top) {
-                facts.forEach { (label, value) ->
-                    Column(Modifier.widthIn(max = 380.dp)) {
-                        Overline(label)
-                        Text(value, style = MaterialTheme.typography.bodySmall, color = Fm.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
+            if (facts.isNotEmpty()) com.finmax.ui.components.FactRow(facts, Modifier.arrive("facts").padding(top = 14.dp), max = 380.dp)
         }
     }
     val actions = @Composable {
@@ -212,15 +219,16 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
                     if (status == 4 && !item.isMovie) GhostButton("Request more", { asking = true }, icon = Ic.Add)
                 }
             }
+            if (cut) GhostButton("Read more", { reading = true }, Modifier.focusMemory("read"))
             val note = error ?: "Waiting for approval in ${seerr.label}.".takeIf { status == 2 && coming.isEmpty() }
             note?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (error != null) Fm.Error else Fm.TextDim) }
         }
-        com.finmax.ui.components.ArrivalLines(coming)
+        if (coming.isNotEmpty()) Column(Modifier.arrive("coming")) { com.finmax.ui.components.ArrivalLines(coming) }
     }
     val rows = @Composable {
         if (!d?.cast.isNullOrEmpty()) {
             val all = { nav.push(com.finmax.ui.Route.SeerrCast(d!!.cast)) }.takeIf { d!!.cast.size > 9 }
-            SectionTitle("Cast", onOpen = all)
+            SectionTitle("Cast", Modifier.arrive("cast"), onOpen = all)
             LazyRow(
                 contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
@@ -234,14 +242,28 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
         if (similar.isNotEmpty()) SeerrRow("More like this", similar, "sim", "More like ${item.title}")
     }
 
+    // The trailer plays in the picture, as the film does on a library title's page.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val video = !touch || remember { com.finmax.ui.detail.mayPlayHere(context) }
+    var quiet by remember { mutableStateOf(touch && com.finmax.ui.detail.shouldStayQuiet(context)) }
+    var showing by remember { mutableStateOf(false) }
+    val away by remember { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 700 } }
+    val trailer = @Composable {
+        if (video) com.finmax.ui.components.TrailerVideo(
+            item, playing = !(if (touch) away else scrolled) && !asking && !reading && nav.menu == null && nav.send == null, muted = quiet, onShown = { showing = it },
+        )
+    }
+
     Box(Modifier.fillMaxSize()) {
-        if (touch) Box(Modifier.fillMaxSize().popoverBlur(asking)) { com.finmax.ui.components.TouchTitlePage(item.backdrop, list, head = {
+        if (touch) Box(Modifier.fillMaxSize().popoverBlur(asking)) { com.finmax.ui.components.TouchTitlePage(item.backdrop, list, film = trailer, corner = {
+            com.finmax.ui.detail.SoundButton(showing && !away, quiet) { quiet = false }
+        }, head = {
             words()
             Spacer(Modifier.height(20.dp))
             actions()
         }) { item(key = "more") { Column { rows() } } } }
-        else Box(Modifier.fillMaxSize().popoverBlur(asking, 390.dp)) {
-            GlassBackdrop(item.backdrop, soft = item.backdropSmall, dim = dim, live = true, frost = frost)
+        else Box(Modifier.fillMaxSize().popoverBlur(asking || reading, if (reading) com.finmax.ui.components.ReadWidth else 390.dp)) {
+            GlassBackdrop(item.backdrop, soft = item.backdropSmall, dim = dim, live = true, frost = frost, sharp = { trailer() })
             CompositionLocalProvider(LocalBringIntoViewSpec provides NoAutoScroll) {
                 LazyColumn(state = list, contentPadding = PaddingValues(bottom = 40.dp), modifier = Modifier.fillMaxSize()) {
                     item(key = "head") {
@@ -251,9 +273,9 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
                             Row(Modifier.height(24.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Wordmark(20.dp, Modifier.padding(bottom = com.finmax.ui.components.LogoLift))
                                 Spacer(Modifier.width(26.dp))
-                                Overline(
+                                if (!waiting) Overline(
                                     listOfNotNull("Discover", if (item.isMovie) "Movies" else "Shows", d?.genres?.firstOrNull()).joinToString("   /   "),
-                                    color = Fm.TextDim,
+                                    color = Fm.TextDim, modifier = Modifier.arrive("path"),
                                 )
                             }
                             Spacer(Modifier.weight(1f))
@@ -272,6 +294,13 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
                     }
                 }
             }
+        }
+        if (reading) {
+            BackHandler {
+                reading = false
+                scope.launch { kotlinx.coroutines.delay(50); entry.focusKey = "read"; entry.refocus() } // the panel's focus falls to Request as it goes
+            }
+            com.finmax.ui.components.ReadPanel(item.title, overview)
         }
         if (asking) {
             BackHandler { asking = false }
@@ -293,7 +322,7 @@ internal fun SeerrRow(title: String, items: List<SeerrItem>, key: String, all: S
     val nav = LocalNav.current
     val page = com.finmax.ui.Route.SeerrRow(all, "similar", items).takeIf { com.finmax.ui.components.moreThanFits(items.size, false) }
     val open = page?.let { { nav.push(it) } }
-    SectionTitle(title, onOpen = open)
+    SectionTitle(title, Modifier.arrive(title), onOpen = open)
     LazyRow(
         contentPadding = PaddingValues(horizontal = Fm.SafeH, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(Fm.CardGap),
@@ -301,7 +330,7 @@ internal fun SeerrRow(title: String, items: List<SeerrItem>, key: String, all: S
     ) {
         items(items, key = { it.key }) { s ->
             SeerrCard(
-                s, Modifier.width(com.finmax.ui.components.posterWidth(116.dp)).aspectRatio(2f / 3f).focusMemory("$key/${s.key}"), onFocus = {},
+                s, Modifier.width(com.finmax.ui.components.posterWidth(116.dp)).aspectRatio(2f / 3f).focusMemory("$key/${s.key}").let { if (com.finmax.ui.Device.touch) it else it.arrive(s.key) }, onFocus = {},
                 onHold = { nav.menu = com.finmax.ui.components.CardMenu(seerr = s, seeAll = page) },
             ) { nav.openSeerr(s) }
         }
@@ -364,7 +393,7 @@ private fun RequestPanel(item: SeerrItem, d: SeerrDetails?, onCancel: () -> Unit
                     }
                     Column {
                         Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(listOfNotNull(item.year, if (item.isMovie) "Movie" else "Series").joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Fm.TextDim)
+                        Text(listOfNotNull(item.year, if (item.isMovie) "Movie" else "Series").joinToString("  ·  "), style = MaterialTheme.typography.bodySmall, color = Fm.TextDim)
                     }
                 }
             }

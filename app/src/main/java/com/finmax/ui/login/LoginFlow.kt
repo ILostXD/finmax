@@ -1,5 +1,6 @@
 package com.finmax.ui.login
 
+import com.finmax.ui.components.fadeEdges
 import com.finmax.ui.components.Ic
 
 import androidx.activity.compose.BackHandler
@@ -103,8 +104,9 @@ fun LoginFlow() {
     Box(Modifier.fillMaxSize()) {
         com.finmax.ui.components.BrandBackdrop()
         val touch = com.finmax.ui.Device.touch
+        val scroll = rememberScrollState()
         Column(
-            Modifier.fillMaxSize().then(if (touch) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            Modifier.fillMaxSize().then(if (touch) Modifier.fadeEdges(scroll, top = com.finmax.ui.Device.top + 40.dp).verticalScroll(scroll) else Modifier)
                 .padding(horizontal = if (touch) Fm.SafeH + 8.dp else 96.dp, vertical = Fm.SafeV + 6.dp),
         ) {
             Wordmark(if (touch) 26.dp else 32.dp)
@@ -289,7 +291,7 @@ private fun PasswordLogin(server: SavedServer, initialUser: String) {
             busy = false
         }
     }
-    Heading("Sign in", "${server.name} · ${server.url}")
+    Heading("Sign in", "${server.name}  ·  ${server.url}")
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         FmTextField(user, { user = it }, "Username", Modifier.width(420.dp), requestFocus = initialUser.isEmpty())
         FmTextField(pass, { pass = it }, "Password", Modifier.width(420.dp), password = true, onDone = ::submit, requestFocus = initialUser.isNotEmpty())

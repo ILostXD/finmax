@@ -42,6 +42,7 @@ open class FinmaxApp : Application(), SingletonImageLoader.Factory {
     lateinit var holyArrs: com.finmax.data.HolyArrs private set
     lateinit var link: com.finmax.data.LiveLink private set
     lateinit var arrivals: com.finmax.data.Arrivals private set
+    val critics by lazy { com.finmax.data.Critics(this, settings) { discover } }
     val viewing by lazy { com.finmax.data.ViewingLog(this) }
     val tvPower by lazy { com.finmax.data.TvPower(this) }
 

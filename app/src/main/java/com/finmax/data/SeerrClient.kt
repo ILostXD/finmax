@@ -134,6 +134,9 @@ class SeerrClient(private val http: OkHttpClient, private val settings: Settings
         )
     }
 
+    override suspend fun critics(item: SeerrItem): Int? =
+        JSONObject(get("${item.mediaType}/${item.tmdbId}/ratings")).optDouble("criticsScore").takeIf { !it.isNaN() }?.toInt()
+
     /** Requests a movie, or a show's [seasons] (null = all), and returns the request's id. Seerr decides whether approval is needed. */
     override suspend fun request(item: SeerrItem, seasons: List<Int>?): Int? {
         val body = JSONObject().put("mediaType", item.mediaType).put("mediaId", item.tmdbId)

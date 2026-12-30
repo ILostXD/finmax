@@ -264,7 +264,7 @@ fun SearchScreen() {
             if (places) Segments(Where.entries, state.where, { it.label }, if (Device.narrow) Modifier.weight(1f) else Modifier, stretch = Device.narrow) { state.where = it; state.run() }
             val m = Modifier.focusRequester(filterButton)
             if (Device.narrow && places) IconButton(Ic.Sliders, "Filter", { filtering = true }, m, active = state.filters.isNotEmpty(), size = SegmentsHeight)
-            else PillButton(state.filters.joinToString(" · ").ifEmpty { "Filter" }, { filtering = true }, m, icon = Ic.Sliders)
+            else PillButton(state.filters.joinToString("  ·  ").ifEmpty { "Filter" }, { filtering = true }, m, icon = Ic.Sliders)
         }
     }
     Box(Modifier.fillMaxSize().background(Fm.Bg)) {

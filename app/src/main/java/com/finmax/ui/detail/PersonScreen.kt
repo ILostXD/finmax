@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.CompositionLocalProvider
 import com.finmax.ui.components.rememberGridScroll
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,6 +56,9 @@ import com.finmax.ui.Device
 import com.finmax.ui.LocalEntry
 import com.finmax.ui.LocalNav
 import com.finmax.ui.components.BackBar
+import com.finmax.ui.components.LongText
+import com.finmax.ui.components.ReadPanel
+import com.finmax.ui.components.ReadWidth
 import com.finmax.ui.components.Bone
 import com.finmax.ui.components.BoneLines
 import com.finmax.ui.components.boneCards
@@ -69,7 +70,6 @@ import com.finmax.ui.components.Load
 import com.finmax.ui.components.LogoLift
 import com.finmax.ui.components.MediaCard
 import com.finmax.ui.components.Overline
-import com.finmax.ui.components.Popover
 import com.finmax.ui.components.ScreenState
 import com.finmax.ui.components.TouchBarHeight
 import com.finmax.ui.components.Wordmark
@@ -79,7 +79,6 @@ import com.finmax.ui.components.loadState
 import com.finmax.ui.components.playKey
 import com.finmax.ui.components.popoverBlur
 import com.finmax.ui.components.posterMin
-import com.finmax.ui.components.readByRemote
 import com.finmax.ui.components.scrolled
 import com.finmax.ui.discover.SeerrCard
 import com.finmax.ui.discover.openSeerr
@@ -213,7 +212,7 @@ fun PersonScreen(id: UUID?, from: SeerrPerson? = null) {
     }
 
     Box(Modifier.fillMaxSize().background(Fm.Bg)) {
-        Box(Modifier.fillMaxSize().popoverBlur(reading, BiographyWidth)) {
+        Box(Modifier.fillMaxSize().popoverBlur(reading, ReadWidth)) {
             Row(Modifier.fillMaxSize().padding(start = if (touch) 0.dp else Fm.SafeH, top = if (touch) 0.dp else Fm.SafeV)) {
                 if (!touch) Column(Modifier.width(280.dp).fillMaxHeight().padding(bottom = Fm.SafeV)) {
                     Row(Modifier.height(24.dp), verticalAlignment = Alignment.CenterVertically) { Wordmark(20.dp, Modifier.padding(bottom = LogoLift)) }
@@ -247,7 +246,7 @@ fun PersonScreen(id: UUID?, from: SeerrPerson? = null) {
                                 photo()
                                 Column(Modifier.padding(start = 18.dp).weight(1f)) { facts() }
                             }
-                            biography?.let { Biography(it) }
+                            biography?.let { LongText(it, 5, Modifier.padding(top = 18.dp).fillMaxWidth()) }
                             if (biography == null && waiting) BoneLines(1f, 0.95f, 1f, 0.9f, 0.6f, modifier = Modifier.padding(top = 24.dp, bottom = 12.dp))
                         }
                     }
@@ -280,15 +279,10 @@ fun PersonScreen(id: UUID?, from: SeerrPerson? = null) {
                 // As it goes, the panel's focus falls to the first poster.
                 scope.launch { delay(50); entry.focusKey = "bio"; entry.refocus() }
             }
-            Popover(name, BiographyWidth) {
-                val scroll = rememberScrollState()
-                Text(biography, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, modifier = Modifier.readByRemote(scroll).padding(horizontal = 14.dp, vertical = 8.dp))
-            }
+            ReadPanel(name, biography)
         }
     }
 }
-
-private val BiographyWidth = 460.dp
 
 @Composable
 private fun Heading(text: String, count: Int) {
@@ -305,22 +299,5 @@ private fun Titled(title: String, part: String?, card: @Composable () -> Unit) {
         card()
         Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
         Text(part ?: "", style = MaterialTheme.typography.labelMedium, color = Fm.TextFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/** By finger: a few lines, and all of it after a tap. */
-@Composable
-private fun Biography(text: String) {
-    var open by remember(text) { mutableStateOf(false) }
-    var cut by remember(text) { mutableStateOf(false) }
-    Column(
-        Modifier.padding(top = 18.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp))
-            .then(if (cut || open) Modifier.clickable(onClickLabel = if (open) "Read less" else "Read more") { open = !open } else Modifier),
-    ) {
-        Text(
-            text, style = MaterialTheme.typography.bodyMedium, color = Fm.TextDim, maxLines = if (open) Int.MAX_VALUE else 5, overflow = TextOverflow.Ellipsis,
-            onTextLayout = { if (!open) cut = it.hasVisualOverflow },
-        )
-        if (cut || open) Text(if (open) "Read less" else "Read more", style = MaterialTheme.typography.titleSmall, color = Fm.Accent, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
     }
 }
