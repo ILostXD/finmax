@@ -52,7 +52,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -264,7 +263,7 @@ private fun Avatar(onClick: () -> Unit) {
 /** Small "Movie · 2003 · 3h 20m · PG-13" style line used across hero, details and info strips. */
 @Composable
 fun MetaLine(parts: List<String>, modifier: Modifier = Modifier, color: Color = Fm.TextDim, badge: String? = null) = FactLine(
-    parts.filter { it.isNotBlank() }.map { p -> { Text(p, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+    parts.filter { it.isNotBlank() }.map { p -> { FactText(p, color) } },
     modifier, tag = badge?.let { { Badge(it) } }, // the age rating, outlined like everywhere else
 )
 

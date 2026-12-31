@@ -56,6 +56,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
 import com.finmax.ui.Device
 import com.finmax.ui.LocalNav
 import com.finmax.ui.Route
@@ -106,13 +107,12 @@ val TouchBarHeight: Dp get() = Device.top + 60.dp
  * space to keep free at its top. [bar] replaces the usual bar (Search puts its field there).
  */
 @Composable
-fun BarPage(tab: Route.Tab, scrolled: () -> Int, modifier: Modifier = Modifier, bar: (@Composable () -> Unit)? = null, content: @Composable (top: Dp) -> Unit) {
+fun BarPage(tab: Route.Tab, scrolled: () -> Int, modifier: Modifier = Modifier, bar: (@Composable () -> Unit)? = null, /** Pulling the page down does this (touch). */ refresh: (suspend () -> Unit)? = null, content: @Composable (top: Dp) -> Unit) {
     if (!Device.touch) Column(modifier.fillMaxSize()) { TopBar(tab); content(0.dp) }
-    else Box(modifier.fillMaxSize()) {
-        content(TouchBarHeight)
+    else Pulled(refresh, modifier, over = {
         TopScrim(over = ShortScrim, scrolled = scrolled)
         if (bar != null) bar() else TopBar(tab)
-    }
+    }) { content(TouchBarHeight) }
 }
 
 /** The same for touch pages without a bar: just the Back button, always in reach. */
@@ -199,15 +199,24 @@ private fun heroHeight() = if (Device.narrow) min(Device.height * 0.69f, Device.
 
 /** The TV's carousel for fingers: swipe between titles, or let the dot run out. Scrolls away with the page. */
 @Composable
-private fun TouchHero(slides: List<HeroSlide>, stretch: Stretch) {
+private fun TouchHero(slides: List<HeroSlide>, stretch: Stretch, onSlide: (Int) -> Unit) {
     val pager = rememberPagerState { slides.size }
     val dragged by pager.interactionSource.collectIsDraggedAsState()
     val dwell = remember { Animatable(0f) }
-    LaunchedEffect(pager.settledPage, dragged, slides.size) {
+    // The dot the time belongs to: the next one opens a frame before the time starts over.
+    val timed = remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val shown by androidx.compose.runtime.rememberUpdatedState(onSlide)
+    LaunchedEffect(pager.settledPage) { shown(pager.settledPage) }
+    // Starts over as soon as the next dot opens. Waiting for the page to come to rest left that one full for a second.
+    LaunchedEffect(pager.currentPage, dragged, slides.size) {
         dwell.snapTo(0f)
+        timed.intValue = pager.currentPage
         if (dragged || slides.size < 2) return@LaunchedEffect
         dwell.animateTo(1f, tween(9_000, easing = LinearEasing))
-        pager.animateScrollToPage((pager.settledPage + 1) % slides.size, animationSpec = spring(dampingRatio = 0.9f, stiffness = 170f))
+        val next = (pager.currentPage + 1) % slides.size
+        // Its own job: this one ends halfway there, when the page changes.
+        scope.launch { pager.animateScrollToPage(next, animationSpec = spring(dampingRatio = 0.9f, stiffness = 170f)) }
     }
     val narrow = Device.narrow
     val height = heroHeight()
@@ -235,7 +244,7 @@ private fun TouchHero(slides: List<HeroSlide>, stretch: Stretch) {
                 }
             }
         }
-        HeroDots(pager.currentPage, slides.size, { dwell.value }, Modifier.align(if (narrow) Alignment.CenterHorizontally else Alignment.Start).padding(start = if (narrow) 0.dp else Fm.SafeH, top = 6.dp, bottom = 6.dp))
+        HeroDots(pager.currentPage, slides.size, { if (timed.intValue == pager.currentPage) dwell.value else 0f }, Modifier.align(if (narrow) Alignment.CenterHorizontally else Alignment.Start).padding(start = if (narrow) 0.dp else Fm.SafeH, top = 6.dp, bottom = 6.dp))
     }
 }
 
@@ -256,17 +265,18 @@ private fun TouchTitle(title: String, logo: String?, center: Boolean, max: Dp) {
 
 /** Home and Discover on a phone or tablet: the hero, then rows, scrolling as one page under the bar. */
 @Composable
-fun TouchBrowse(tab: Route.Tab, list: LazyListState, slides: List<HeroSlide>, loading: Boolean, /** Instead of the usual top bar. */ bar: (@Composable () -> Unit)? = null, rows: LazyListScope.() -> Unit) {
-    val stretch = rememberStretch()
+fun TouchBrowse(tab: Route.Tab, list: LazyListState, slides: List<HeroSlide>, loading: Boolean, /** Instead of the usual top bar. */ bar: (@Composable () -> Unit)? = null, /** Pulling the page down does this. */ refresh: (suspend () -> Unit)? = null, onSlide: (Int) -> Unit = {}, rows: LazyListScope.() -> Unit) {
+    val stretch = rememberStretch(refresh)
     val hero = slides.isNotEmpty() || loading
     Box(Modifier.fillMaxSize().background(Fm.Bg).nestedScroll(stretch)) {
         LazyColumn(state = list, overscrollEffect = null, contentPadding = PaddingValues(top = if (hero) 0.dp else TouchBarHeight, bottom = 28.dp + Device.bottom), modifier = Modifier.fillMaxSize().graphicsLayer { translationY = stretch.pull.coerceAtMost(0f) }) {
             // Always there, even while empty: rows that load first would otherwise keep their place and push the hero off the top.
-            item(key = "hero") { if (slides.isNotEmpty()) TouchHero(slides, stretch) else if (loading) HeroBones(heroHeight()) else Spacer(Modifier.height(1.dp)) }
+            item(key = "hero") { if (slides.isNotEmpty()) TouchHero(slides, stretch, onSlide) else if (loading) HeroBones(heroHeight()) else Spacer(Modifier.height(1.dp)) }
             rows()
         }
         TopScrim { if (!hero) Far else list.scrolled() }
         if (bar != null) bar() else TopBar(tab)
+        RefreshRing(stretch)
     }
 }
 
@@ -290,9 +300,11 @@ fun TouchTitlePage(
     corner: @Composable () -> Unit = {},
     /** The page's buttons, for a [head] that calls [Dock.Gap] where they belong: they move into the bar in time. */
     buttons: (@Composable () -> Unit)? = null,
+    /** Pulling the page down does this. */
+    refresh: (suspend () -> Unit)? = null,
     head: @Composable ColumnScope.(Dock) -> Unit, sections: LazyListScope.() -> Unit,
 ) {
-    val stretch = rememberStretch()
+    val stretch = rememberStretch(refresh)
     val dock = rememberDock(list, stretch)
     val picture = if (Device.narrow) min(Device.height * 0.6f, Device.width * 1.25f) else min(Device.height * 0.78f, Device.width * 0.56f)
     Box(Modifier.fillMaxSize().background(Fm.Bg).nestedScroll(stretch)) {
@@ -322,6 +334,7 @@ fun TouchTitlePage(
             androidx.compose.animation.AnimatedVisibility(!dock.docked, enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(tween(120))) { corner() }
         }
         if (buttons != null) dock.Buttons(content = buttons)
+        RefreshRing(stretch)
     }
 }
 

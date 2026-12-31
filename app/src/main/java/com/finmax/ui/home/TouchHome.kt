@@ -52,7 +52,7 @@ internal fun TouchHome(state: HomeState, repo: MediaRepository) {
             ) { SlideActions(item, repo, nav) }
         }
     }
-    TouchBrowse(Route.Home, state.rows, slides, state.loading) {
+    TouchBrowse(Route.Home, state.rows, slides, state.loading, refresh = state::again, onSlide = { state.index = it }) {
         if (state.loading && state.sections.isEmpty()) items(2) { SkeletonRow(CardStyle.POSTER, 6) }
         state.error?.takeIf { state.sections.isEmpty() }?.let { e ->
             item { MessagePanel("Nothing to show yet", e, actionLabel = "Try again", onAction = { state.refresh() }) }

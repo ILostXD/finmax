@@ -255,7 +255,7 @@ fun SeerrTitleScreen(item: SeerrItem, requestNow: Boolean = false) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        if (touch) Box(Modifier.fillMaxSize().popoverBlur(asking)) { com.finmax.ui.components.TouchTitlePage(item.backdrop, list, film = trailer, corner = {
+        if (touch) Box(Modifier.fillMaxSize().popoverBlur(asking)) { com.finmax.ui.components.TouchTitlePage(item.backdrop, list, refresh = { reload() }, film = trailer, corner = {
             com.finmax.ui.detail.SoundButton(showing && !away, quiet) { quiet = false }
         }, head = {
             words()

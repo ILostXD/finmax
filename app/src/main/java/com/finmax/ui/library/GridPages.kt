@@ -63,11 +63,11 @@ import java.time.temporal.ChronoUnit
 /** A plain page with a title over a grid that scrolls under it: what a row opens into. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun GridPage(title: String, cell: Dp, state: LazyGridState, controls: (@Composable () -> Unit)? = null, content: LazyGridScope.() -> Unit) {
+internal fun GridPage(title: String, cell: Dp, state: LazyGridState, controls: (@Composable () -> Unit)? = null, refresh: (suspend () -> Unit)? = null, content: LazyGridScope.() -> Unit) {
     val touch = Device.touch
     // Up in the first rows brings the title back too.
     val still = if (touch) androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current else com.finmax.ui.components.rememberGridScroll(if (controls != null) 136.dp else 104.dp)
-    Box(Modifier.fillMaxSize()) {
+    com.finmax.ui.components.Pulled(refresh, over = { if (touch) BackBar { state.scrolled() } }) {
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides still) { LazyVerticalGrid(
             state = state,
             columns = GridCells.Adaptive(cell),
@@ -84,7 +84,6 @@ internal fun GridPage(title: String, cell: Dp, state: LazyGridState, controls: (
             }
             content()
         } }
-        if (touch) BackBar { state.scrolled() }
     }
 }
 
@@ -117,16 +116,17 @@ internal class TitlesState(shown: List<BaseItemDto>, private val load: suspend (
     }
 
     /** Something was watched or marked: the list loads again in place. */
-    fun sync(entry: com.finmax.ui.Entry) {
+    fun sync(entry: com.finmax.ui.Entry): Job {
         val after = job
-        job = scope.launch {
+        return scope.launch {
             after?.join()
             runCatching { load(0) }.onSuccess { now ->
+                error = null; done = false
                 val before = items.map { "t/${it.id}" }
                 items.clear(); items += now
                 entry.follow(before, now.map { "t/${it.id}" })
             }
-        }
+        }.also { job = it }
     }
 }
 
@@ -147,7 +147,7 @@ fun TitlesScreen(r: Route.Titles) {
     val live = r.key in setOf("resume", "nextup", "playlists")
     val state = entryState { TitlesState(r.shown) { repo.titles(r.key, if (live && it == r.shown.size) 0 else it) } }
     if (live) SyncOnChange(state) { state.sync(entry) }
-    GridPage(r.title, if (r.wide) WideCell else posterMin(140.dp), state.grid) {
+    GridPage(r.title, if (r.wide) WideCell else posterMin(140.dp), state.grid, refresh = { state.sync(entry).join() }) {
         itemsIndexed(state.items, key = { _, it -> it.id }) { i, item ->
             if (i >= state.items.size - 18) LaunchedEffect(state.items.size) { state.more() }
             MediaCard(
@@ -212,16 +212,16 @@ private class HistoryState(private val repo: MediaRepository) : ScreenState() {
         }
     }
 
-    fun sync(entry: com.finmax.ui.Entry) {
+    fun sync(entry: com.finmax.ui.Entry): Job {
         val after = job
-        job = scope.launch {
+        return scope.launch {
             after?.join()
             runCatching { load(0, items.size.coerceAtLeast(60)) }.onSuccess { r ->
                 val before = items.map { "t/${it.id}" }
-                items.clear(); items += r.items; total = r.totalRecordCount
+                items.clear(); items += r.items; total = r.totalRecordCount; error = null
                 entry.follow(before, items.map { "t/${it.id}" })
             }
-        }
+        }.also { job = it }
     }
 }
 
@@ -245,7 +245,7 @@ fun HistoryScreen() {
     val entry = LocalEntry.current
     val state = entryState { HistoryState(repo) }
     SyncOnChange(state) { state.sync(entry) }
-    GridPage("History", WideCell, state.grid, controls = {
+    GridPage("History", WideCell, state.grid, refresh = { state.sync(entry).join() }, controls = {
         com.finmax.ui.components.WrapRow(Modifier, gap = 10.dp) {
             Kind.entries.forEach { k -> PillButton(k.label, { state.show(k) }, Modifier.focusMemory("kind/$k", initial = k == Kind.ALL), icon = com.finmax.ui.components.Ic.Check.takeIf { state.kind == k }) }
         }

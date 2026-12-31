@@ -95,6 +95,8 @@ class TouchScreenshots {
         compose.onAllNodesWithContentDescription(label).onFirst().performTouchInput { click() }
         settle(1_000)
     }
+    /** A score out of ten is on the page. */
+    private fun star() = compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Rating"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     private fun scroll() {
         compose.onRoot().performTouchInput { swipeUp(startY = height * 0.8f, endY = height * 0.25f, durationMillis = 300) }
         settle(1_000)
@@ -401,7 +403,7 @@ class TouchScreenshots {
             page("75-discover-title", Route.SeerrTitle(bare))
             // A person's titles come without words of their own; the title's page brings them.
             assertTrue(shows("A harbour town waits for a ship that left before anyone was born."))
-            assertTrue(shows("★ 7.4") || compose.onAllNodes(androidx.compose.ui.test.hasText("★ 7.4", substring = true)).fetchSemanticsNodes().isNotEmpty())
+            assertTrue(star() && compose.onAllNodes(androidx.compose.ui.test.hasText("7.4", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
             page("76-discover-grid", Route.SeerrGenre(com.finmax.data.SeerrGenre(18, "Drama", null, "movie")))
             page("77-search", Route.Search)
             // The title is here, what goes below it isn't yet.
@@ -541,7 +543,7 @@ class TouchScreenshots {
         fun at(t: String) = compose.onAllNodesWithText(t).fetchSemanticsNodes().singleOrNull()?.takeIf { it.layoutInfo.isPlaced }?.boundsInRoot
         for (p in listOf(listOf("2026"), listOf("\u2605 6.6", "2026", "2h 32m", "Science Fiction", "Action & Adventure"), listOf("A single fact that is by itself much longer than any phone is wide, whatever it says"))) {
             parts = p; compose.waitForIdle()
-            val tag = at("TV-MA")!!; val first = at(p[0])!!
+            val tag = at("TV-MA")!!; val first = at(p[0].removePrefix("\u2605 "))!!
             assertTrue("$p", tag.left > first.right && tag.top < first.bottom && tag.right <= compose.onRoot().fetchSemanticsNode().boundsInRoot.right - 16)
         }
         parts = listOf("\u2605 6.6", "2026", "2h 32m", "Science Fiction", "Action & Adventure"); compose.waitForIdle()
@@ -907,6 +909,7 @@ class TouchScreenshots {
         var asked = 0
         lib.seerr = { path, _ -> when {
             "/extras/movie/920" in path -> { asked++; """{"scores":[{"source":"rt_critics","value":93,"max":100,"votes":80}]}""" }
+            "/extras/movie/922" in path -> """{"scores":[{"source":"rt_critics","value":39,"max":100,"votes":80}]}"""
             "/extras/" in path -> """{"scores":[]}"""
             "/metadata/" in path -> """{"tmdb_id":${path.substringAfterLast('/')},"kind":"movie","name":"The Quiet Harbour","year":2026,"runtime_minutes":152,"score":6.6,"rating":"R","genres":["Science Fiction","Action"]}"""
             else -> "{}"
@@ -914,19 +917,22 @@ class TouchScreenshots {
         fun film(id: Int) = com.finmax.data.SeerrItem(id, "movie", "The Quiet Harbour", "A boat.", "2026", 6.6, null, "/back.jpg", 1)
         fun choose(r: com.finmax.data.Ratings) { app.settings.update { it.copy(ratings = r) }; settle() }
         fun has(t: String) = compose.onAllNodesWithText(t, substring = true).fetchSemanticsNodes().isNotEmpty()
+        fun icon(t: String) = compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Rotten Tomatoes, $t"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        fun noIcon() = !icon("fresh") && !icon("rotten")
         compose.mainClock.autoAdvance = false
         val nav = Navigator()
         compose.setContent { FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { MainNavigation(nav) } } } }
         try {
             settle(); go(nav, Route.SeerrTitle(film(920))); settle()
-            assertTrue("as before without a choice", has("★") && !has("RT ") && asked == 0)
-            choose(com.finmax.data.Ratings.BOTH); shot("90-ratings-both"); assertTrue("both", has("★") && has("RT 93%"))
-            choose(com.finmax.data.Ratings.TOMATOES); assertTrue("the critics alone", !has("★") && has("RT 93%"))
+            assertTrue("as before without a choice", star() && noIcon() && asked == 0)
+            choose(com.finmax.data.Ratings.BOTH); shot("90-ratings-both"); assertTrue("both", star() && has("93%") && icon("fresh"))
+            choose(com.finmax.data.Ratings.TOMATOES); assertTrue("the critics alone", !star() && has("93%") && icon("fresh"))
             assertEquals("asked once", 1, asked)
-            go(nav, Route.SeerrTitle(film(921))); settle(); assertTrue("no critics: the stars", has("★") && !has("RT "))
+            go(nav, Route.SeerrTitle(film(921))); settle(); assertTrue("no critics: the stars", star() && noIcon())
+            choose(com.finmax.data.Ratings.BOTH); go(nav, Route.SeerrTitle(film(922))); settle(); shot("90c-ratings-rotten"); assertTrue("a bad score: the splat", has("39%") && icon("rotten") && !icon("fresh"))
             val movie = lib.lastLaugh
             choose(com.finmax.data.Ratings.BOTH); go(nav, Route.Detail(movie.id)); settle(); shot("90b-ratings-library")
-            assertTrue("the library's own score", has("RT ${Math.round(movie.criticRating!!)}%"))
+            assertTrue("the library's own score", has("${Math.round(movie.criticRating!!)}%") && icon("fresh"))
         } finally {
             lib.seerr = null
             app.settings.update { it.copy(holyArrsUrl = "", discoverHolyArrs = false, ratings = com.finmax.data.Ratings.STARS) }
@@ -990,5 +996,86 @@ class TouchScreenshots {
         compose.runOnUiThread { nav.push(Route.Detail(lib.lastLaugh.id)) }; settle()
         all("movie")
         File("build/screenshots/motion/flick.txt").apply { parentFile!!.mkdirs() }.writeText(said.toString())
+    }
+
+    /** Pulled down far enough, a page loads again under a ring from above; a film added meanwhile is there, at the start of its row. */
+    private fun pulled(into: String) {
+        folder = into
+        signInAs("Alex")
+        app.settings.update { it.copy(detailVideo = com.finmax.data.DetailVideo.OFF, screensaverMin = 0) }
+        compose.mainClock.autoAdvance = false
+        val nav = Navigator()
+        compose.setContent { FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { MainNavigation(nav) } } } }
+        fun frames(n: Int) = repeat(n) { compose.mainClock.advanceTimeBy(16); shadowOf(Looper.getMainLooper()).idle() }
+        fun ring(t: String) = compose.onAllNodesWithContentDescription(t).fetchSemanticsNodes().isNotEmpty()
+        fun picture(name: String) = compose.onRoot().captureRoboImage(File("build/screenshots/$folder/$name.png").apply { parentFile!!.mkdirs() }.path)
+        fun pull(by: Float, name: String? = null) {
+            val density = app.resources.displayMetrics.density
+            compose.onRoot().performTouchInput { down(androidx.compose.ui.geometry.Offset(width * 0.5f, height * 0.4f)) }
+            repeat(20) { compose.onRoot().performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(0f, by * density / 20), delayMillis = 16) }; frames(1) }
+            assertTrue("the ring comes with the finger", ring("Pull to refresh"))
+            name?.let(::picture)
+            compose.onRoot().performTouchInput { up() }
+            frames(6)
+        }
+        try {
+            settle()
+            val home = nav.stack.first().holders.values.filterIsInstance<com.finmax.ui.home.HomeState>().single()
+            val key = "latest/${lib.moviesView.id}"
+            fun row() = home.sections.first { it.key == key }.items
+            val rowAt = home.sections.indexOfFirst { it.key == key } + 1
+            // The row has been on screen, so its list remembers the card at its start.
+            compose.runOnUiThread { home.rows.requestScrollToItem(rowAt) }; settle(1_000)
+
+            // By itself: the server says that something was added.
+            val first = lib.addMovie("Fresh Paint")
+            compose.runOnUiThread { com.finmax.data.LiveItems.changed() }; settle()
+            assertEquals(first.id, row().first().id)
+            assertEquals("the new film is in view", 0, home.rowState(key).firstVisibleItemIndex)
+            shot("95-new-in-row")
+
+            compose.runOnUiThread { home.rows.requestScrollToItem(0) }; settle(1_000)
+            val second = lib.addMovie("Second Coat")
+            pull(70f); assertTrue("not far enough", !ring("Refreshing")); settle(1_000)
+            assertTrue(!ring("Pull to refresh") && row().first().id == first.id)
+            val looking = home.slide?.id
+            pull(300f, "96-pulled"); assertTrue("let go, it turns", ring("Refreshing"))
+            frames(14); picture("97-refreshing")
+            settle(); assertTrue("and goes away", !ring("Refreshing") && !ring("Pull to refresh"))
+            assertEquals(second.id, row().first().id)
+            assertEquals("the title being looked at stays", looking, home.slide?.id)
+            assertEquals("no row twice", home.sections.map { it.key }.distinct(), home.sections.map { it.key })
+            assertTrue(home.sections.count { it.key.startsWith("genre/") } <= 3)
+
+            go(nav, Route.Movies); settle()
+            fun browse() = nav.top.holders.values.filterIsInstance<com.finmax.ui.library.BrowseState>().single()
+            val third = lib.addMovie("A Third One")
+            assertTrue(browse().items.none { it.id == third.id })
+            pull(300f, "98-movies-pulled"); assertTrue(ring("Refreshing")); settle()
+            assertTrue(browse().items.any { it.id == third.id } && !ring("Refreshing"))
+            for (r in listOf(Route.History, Route.Detail(lib.nightShift.id), Route.Detail(lib.lastLaugh.id), Route.Titles("Continue Watching", "resume", true, emptyList()))) {
+                go(nav, r); settle()
+                pull(300f, "99-${r::class.simpleName}"); assertTrue("$r", ring("Refreshing")); settle(); assertTrue("$r", !ring("Refreshing"))
+            }
+            go(nav, Route.Settings); settle()
+            compose.onRoot().performTouchInput { down(center); repeat(10) { moveBy(androidx.compose.ui.geometry.Offset(0f, 60f)) }; up() }; frames(4)
+            assertTrue("nothing to load in Settings", !ring("Refreshing") && !ring("Pull to refresh"))
+        } finally { lib.reset(); com.finmax.data.LiveItems.clear() }
+    }
+    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun pulledPhone() = pulled("phone")
+    @Test @Config(qualifiers = "w360dp-h640dp-port-xhdpi") fun pulledSmallPhone() = pulled("phone-small")
+    @Test @Config(qualifiers = "w800dp-h1280dp-port-xhdpi") fun pulledTablet() = pulled("tablet")
+
+    /** The carousel moves on: the dot that opens starts empty (frames to look at). */
+    @Test @Config(qualifiers = "w411dp-h891dp-port-420dpi") fun dots() {
+        signInAs("Alex")
+        app.settings.update { it.copy(detailVideo = com.finmax.data.DetailVideo.OFF, screensaverMin = 0) }
+        compose.mainClock.autoAdvance = false
+        compose.setContent { FinmaxTheme { CompositionLocalProvider(LocalContentColor provides Fm.Text) { Box(Modifier.fillMaxSize().background(Fm.Bg)) { MainNavigation(Navigator()) } } } }
+        settle(); compose.mainClock.advanceTimeBy(5_000)
+        repeat(40) { i ->
+            compose.mainClock.advanceTimeBy(112); shadowOf(Looper.getMainLooper()).idle()
+            compose.onRoot().captureRoboImage(File("build/screenshots/motion/dots-%02d.png".format(i)).apply { parentFile!!.mkdirs() }.path)
+        }
     }
 }

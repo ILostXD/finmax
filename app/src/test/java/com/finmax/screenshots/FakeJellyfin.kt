@@ -231,11 +231,15 @@ class FakeJellyfin : Interceptor {
     private val nextUp get() = listOf(episodes(nightShift, 1)[3], episodes(copperline, 1)[0], episodes(shows[2], 1)[0])
     private val resume get() = listOf(lastLaugh, movies[2], episodes(nightShift, 1)[3], movies[3])
 
+    /** Films that came to the library during a test, newest first. */
+    private val added = java.util.concurrent.CopyOnWriteArrayList<BaseItemDto>()
+    fun addMovie(name: String) = movie(name, 2026, listOf("Drama"), 100, 7f, plain).also { added.add(0, it); render(it.id, "Primary"); render(it.id, "Backdrop") }
+
     // ---- HTTP -------------------------------------------------------------------------------
 
     /** What was marked since the test began; [reset] forgets it, since every test shares this server. */
     private val marks = ConcurrentHashMap<UUID, UserItemDataDto>()
-    fun reset() { marks.clear(); started.clear(); tvs.clear(); sent.clear(); tvPaused = false; tvStarts = true }
+    fun reset() { marks.clear(); started.clear(); tvs.clear(); sent.clear(); added.clear(); tvPaused = false; tvStarts = true }
     /** Films begun during a test, latest first: what the server puts in front of Continue Watching. */
     private val started = java.util.concurrent.CopyOnWriteArrayList<UUID>()
     fun watchTo(id: UUID, ticks: Long): UserItemDataDto { started.remove(id); started.add(0, id); return mark(id) { it.copy(playbackPositionTicks = ticks) } }
@@ -332,7 +336,7 @@ class FakeJellyfin : Interceptor {
             path == "/UserViews" -> result(listOf(moviesView, showsView, collectionsView))
             path == "/UserItems/Resume" -> result((started.map { items.getValue(it) } + resume).distinctBy { it.id }.filter { (it.now().userData?.playbackPositionTicks ?: 0) > 0 })
             path == "/Shows/NextUp" -> result(q("seriesId")?.let { sid -> Thread.sleep(nextUpDelay); nextUp.filter { it.seriesId.toString().replace("-", "") == sid.replace("-", "") } } ?: nextUp)
-            path == "/Items/Latest" -> list(if (q("parentId")?.replace("-", "") == showsView.id.toString().replace("-", "")) shows else movies.reversed().take(10))
+            path == "/Items/Latest" -> list(if (q("parentId")?.replace("-", "") == showsView.id.toString().replace("-", "")) shows else added + movies.reversed().take(10))
             path == "/Movies/Recommendations" -> obj(
                 ListSerializer(RecommendationDto.serializer()),
                 listOf(RecommendationDto(items = listOf(movies[4], movies[7], movies[9], movies[11], movies[15]), recommendationType = RecommendationType.SIMILAR_TO_RECENTLY_PLAYED, baselineItemName = "Kingfisher", categoryId = id("rec"))),
@@ -373,7 +377,7 @@ class FakeJellyfin : Interceptor {
             parent == saga.id -> listOf(sandborne, movies[4])
             types.isEmpty() -> movies + shows
             else -> buildList {
-                if ("Movie" in types) addAll(movies.map { items.getValue(it.id) })
+                if ("Movie" in types) addAll((movies + added).map { items.getValue(it.id) })
                 if ("Series" in types) addAll(shows)
                 if ("BoxSet" in types) add(saga)
                 if ("Episode" in types) addAll(items.values.filter { it.type == BaseItemKind.EPISODE })

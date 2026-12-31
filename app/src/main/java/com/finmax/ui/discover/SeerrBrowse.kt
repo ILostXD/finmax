@@ -58,19 +58,19 @@ internal class PagedGrid : ScreenState() {
     private var hasMore = false
     private var job: Job? = null
 
-    fun reset(newLoad: (suspend (Int) -> SeerrPage)?, debounceMs: Long = 0, emptyText: String = "Nothing here yet.") {
+    fun reset(newLoad: (suspend (Int) -> SeerrPage)?, debounceMs: Long = 0, emptyText: String = "Nothing here yet."): Job? {
         job?.cancel()
         load = newLoad
         page = 0
         hasMore = newLoad != null
         message = null
-        if (newLoad == null) { items.clear(); return }
-        job = scope.launch {
+        if (newLoad == null) { items.clear(); return null }
+        return scope.launch {
             delay(debounceMs)
             fetch() // the old list stays up until the new one is here
             if (items.isEmpty() && message == null) message = emptyText
             runCatching { grid.scrollToItem(0) }
-        }
+        }.also { job = it }
     }
 
     fun more() {
@@ -121,7 +121,7 @@ private fun SeerrGrid(title: String, load: suspend (Int) -> SeerrPage) {
     val state = entryState { PagedGrid().apply { reset(load) } }
     Box(Modifier.fillMaxSize()) {
         Backdrop(state.focused)
-        BarPage(Route.Discover, { state.grid.scrolled() }) { top ->
+        BarPage(Route.Discover, { state.grid.scrolled() }, refresh = { state.reset(load)?.join() }) { top ->
             Grid(
                 state, title,
                 Modifier.padding(start = if (com.finmax.ui.Device.touch) 0.dp else Fm.SafeH - 32.dp).holdUpStaysInside(), top,

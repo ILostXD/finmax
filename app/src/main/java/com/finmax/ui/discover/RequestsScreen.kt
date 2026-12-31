@@ -157,12 +157,13 @@ fun RequestsScreen() {
     val nav = LocalNav.current
     val entry = LocalEntry.current
     val state = entryState { RequestsState() }
+    suspend fun downloads() = runCatching { app.holyArrs.arrivals.downloads(app.holyArrs.canManage) }
+        .onSuccess { state.server.clear(); state.server += it }
+        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     LaunchedEffect(state) {
         app.arrivals.refresh()
         while (true) {
-            if (app.link.open.value) runCatching { app.holyArrs.arrivals.downloads(app.holyArrs.canManage) }
-                .onSuccess { state.server.clear(); state.server += it }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            if (app.link.open.value) downloads()
             state.ready = true
             delay(5_000)
         }
@@ -203,12 +204,12 @@ fun RequestsScreen() {
         }
     }
     val everything = { nav.push(Route.SeerrRow("Your requests", "requests")) }
-    if (Device.touch) Touch(state, shelves, loading, ::open, everything) else Tv(state, if (loading) emptyList() else shelves, loading, ::open, everything)
+    if (Device.touch) Touch(state, shelves, loading, ::open, everything) { downloads(); app.arrivals.look() } else Tv(state, if (loading) emptyList() else shelves, loading, ::open, everything)
 }
 
 /** By finger: what matters most now fills the top, the rest are rows of posters under it. */
 @Composable
-private fun Touch(state: RequestsState, shelves: List<Shelf>, loading: Boolean, open: (Asked) -> Unit, everything: () -> Unit) {
+private fun Touch(state: RequestsState, shelves: List<Shelf>, loading: Boolean, open: (Asked) -> Unit, everything: () -> Unit, refresh: suspend () -> Unit) {
     // The top belongs to what is moving; without that, to what has just arrived, and then to what comes next.
     val top = shelves.firstOrNull { it.wide }?.items
         ?: shelves.flatMap { it.items }.filter { it.here }.take(5).ifEmpty { shelves.lastOrNull()?.items.orEmpty().take(5) }
@@ -222,7 +223,7 @@ private fun Touch(state: RequestsState, shelves: List<Shelf>, loading: Boolean, 
             if (a.here) PlayButton("Watch now", { open(a) }) else HowFar(a, MaterialTheme.typography.displayMedium)
         }
     }
-    TouchBrowse(Route.Discover, state.list, slides, loading, bar = {
+    TouchBrowse(Route.Discover, state.list, slides, loading, refresh = refresh, bar = {
         Row(Modifier.padding(start = Fm.SafeH, top = Device.top + 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             BackButton()
             Text("Requests", style = MaterialTheme.typography.titleLarge)

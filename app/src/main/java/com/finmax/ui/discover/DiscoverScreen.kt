@@ -222,17 +222,18 @@ private class DiscoverState : ScreenState() {
         rows.add(at, row)
     }
 
-    fun refresh() {
+    fun refresh(): kotlinx.coroutines.Job {
         error = null
         loading = true
-        scope.launch {
+        return scope.launch {
             // The carousel first: trending titles with artwork.
             val trending = DiscoverRow("trending", "Trending today", 1, rowLoader(seerr, "trending"))
             runCatching { seerr.version() }.onFailure { error = friendlyError(it) }
             trending.more()
             // With their genre and logo, so nothing changes while it is being read; what takes long is left out.
             val slides = trending.items.filter { it.backdropPath != null }.take(7)
-            hero = slides.map { s ->
+            // Asked again without an answer, what is on the page stays.
+            if (slides.isNotEmpty() || hero.isEmpty()) hero = slides.map { s ->
                 async {
                     val critics = launch { withTimeoutOrNull(1_500) { com.finmax.FinmaxApp.instance.critics.load(s.key) } }
                     val d = withTimeoutOrNull(1_500) { runCatching { seerr.details(s) }.getOrNull() }
@@ -319,6 +320,7 @@ fun DiscoverScreen() {
         dwell.snapTo(0f)
         if (paused) return@LaunchedEffect
         dwell.animateTo(1f, tween(AUTO_ADVANCE_MS, easing = LinearEasing))
+        dwell.snapTo(0f) // or the next dot would open full for a frame
         state.step(1)
     }
     val rowsHold = remember { booleanArrayOf(false) }
@@ -451,7 +453,7 @@ private fun TouchDiscover(state: DiscoverState, nav: Navigator) {
             GhostButton("More info", { nav.push(Route.SeerrTitle(item)) })
         }
     }
-    com.finmax.ui.components.TouchBrowse(Route.Discover, state.list, slides, state.loading) {
+    com.finmax.ui.components.TouchBrowse(Route.Discover, state.list, slides, state.loading, refresh = { state.refresh().join() }) {
         state.error?.takeIf { slides.isEmpty() }?.let { e ->
             item { MessagePanel("${state.seerr.label} isn't answering", e, actionLabel = "Try again", onAction = { state.refresh() }) }
         }

@@ -279,9 +279,12 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
                 if (items == null) return@forEach
                 val first = sections.find { it.key == r.key }?.items?.firstOrNull()?.id
                 put(r.order, r.key, r.title, items, r.kind)
-                // A list keeps its place by the card it shows first, so a film just started would arrive out of view.
-                if (r.kind == RowKind.LANDSCAPE && items.firstOrNull()?.id != first && entry.focusKey?.startsWith("${r.key}/") != true)
-                    rowState(r.key).requestScrollToItem(0)
+                // A list keeps its place by the card it shows first, so a film just started or added would arrive out
+                // of view. On the TV a row of posters left further along stays there, with its open card.
+                val list = rowState(r.key)
+                val touch = com.finmax.ui.Device.touch
+                if (items.firstOrNull()?.id != first && (touch || entry.focusKey?.startsWith("${r.key}/") != true && (r.kind == RowKind.LANDSCAPE || list.firstVisibleItemIndex == 0)))
+                    list.requestScrollToItem(0)
             }
             focusedRow = sections.indexOfFirst { it.key == row }.takeIf { it >= 0 } ?: focusedRow.coerceIn(0, sections.lastIndex.coerceAtLeast(0))
             if (inRows) entry.follow(before, keys())
@@ -296,12 +299,28 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
         }
     }
 
-    fun refresh() {
+    /** Pulled down: everything again, with the rows back at their start. */
+    suspend fun again() {
+        refresh().join()
+        rowStates.values.forEach { it.requestScrollToItem(0) }
+    }
+
+    fun refresh(): kotlinx.coroutines.Job {
         error = null
         loading = sections.isEmpty()
         // The featured titles are what Home opens on: ask for them first, not behind every row.
-        val hero = scope.async { runCatching { repo.featured(8) }.getOrDefault(emptyList()).also { if (it.isNotEmpty()) { featured = it; loading = false } } }
-        scope.launch {
+        val hero = scope.async {
+            val new = runCatching { repo.featured(8) }.getOrDefault(emptyList())
+            if (new.isEmpty()) return@async
+            // The title being looked at keeps its place, or its picture would be swapped under the eye.
+            val at = if (featured.isEmpty()) 0 else index.mod(featured.size)
+            val now = slide
+            featured = if (now == null) new else new.filter { it.id != now.id }.take(7).toMutableList().apply { add(at.coerceAtMost(size), now) }
+            loading = false
+        }
+        return scope.launch {
+            val picked = HashSet<String>()
+            val old = sections.map { it.key }.filter { it.startsWith("genre/") }
             val s = FinmaxApp.instance.settings.current
             val views = runCatching { repo.views() }.getOrElse {
                 error = friendlyError(it)
@@ -310,12 +329,13 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
             }
             known = views
             fun add(order: Int, key: String, title: String, kind: RowKind, block: suspend () -> List<BaseItemDto>) = async {
-                put(order, key, title, runCatching { block() }.getOrDefault(emptyList()), kind)
+                // A row that couldn't be loaded again stays as it was.
+                runCatching { block() }.onSuccess { put(order, key, title, it, kind) }
             }
             val at = places(s)
             val jobs = buildList {
                 if (s.rowOn("genres")) add(async {
-                    val genres = runCatching { repo.genres(null) }.getOrDefault(emptyList())
+                    val genres = runCatching { repo.genres(null) }.getOrNull() ?: return@async
                     put(at("genres", 0), "genres", "Genres", if (genres.isEmpty()) genres else listOf(com.finmax.ui.library.PickTileItem) + genres, RowKind.GENRES)
                     // One top-rated title's art per genre, avoiding repeats where a title spans genres.
                     val used = HashSet<java.util.UUID>()
@@ -350,7 +370,7 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
                             val items = runCatching {
                                 repo.items(parentId = movieView.id, types = listOf(BaseItemKind.MOVIE), genre = g.name, sort = com.finmax.data.SortChoice.RANDOM, limit = 20).items
                             }.getOrDefault(emptyList())
-                            if (items.size >= 4) put(at("genrepicks", i), "genre/${g.name}", "${g.name} picks", items, RowKind.POSTER)
+                            if (items.size >= 4) { picked += "genre/${g.name}"; put(at("genrepicks", i), "genre/${g.name}", "${g.name} picks", items, RowKind.POSTER) }
                         }
                     })
                 }
@@ -359,6 +379,8 @@ class HomeState(private val repo: MediaRepository, autoLoad: Boolean = true) : S
             hero.await()
             loading = false
             jobs.forEach { it.await() }
+            // The genres picked last time make room for the new ones.
+            if (old.isNotEmpty() && s.homeGenres) sections.removeAll { it.key in old && it.key !in picked }
             if (sections.isEmpty() && featured.isEmpty()) error = "Your libraries look empty. Add media in Jellyfin, then come back."
         }
     }
@@ -526,6 +548,7 @@ internal fun HomeContent(state: HomeState, repo: MediaRepository, heroRight: Boo
         dwell.snapTo(0f)
         if (paused) return@LaunchedEffect
         dwell.animateTo(1f, tween(AUTO_ADVANCE_MS.toInt(), easing = androidx.compose.animation.core.LinearEasing))
+        dwell.snapTo(0f) // or the next dot would open full for a frame
         state.step(1)
     }
     val rowsHold = remember { booleanArrayOf(false) }
@@ -952,20 +975,21 @@ private fun HomeRow(
                 }
             }
         }
-        if (section.kind == RowKind.POSTER) RowInfo(section, focusedIndex, startIndex, rowFocused)
+        if (section.kind == RowKind.POSTER) RowInfo(section, focusedIndex, startIndex)
     }
 }
 
 /**
- * Netflix-style facts for the open card, under its row. The space and the text are always there and only
- * the focus lights them: rows changing height as the focus passed made the page jump under the glide.
+ * Netflix-style facts for the open card, under its row. Always there, also while another row has the focus
+ * (dimmed with the row): left out, the space looked like something was missing, and without the space the
+ * page jumped under the glide.
  */
 @Composable
-private fun RowInfo(section: HomeSection, focusedIndex: androidx.compose.runtime.IntState, startIndex: Int, rowFocused: androidx.compose.runtime.State<Boolean>) {
+private fun RowInfo(section: HomeSection, focusedIndex: androidx.compose.runtime.IntState, startIndex: Int) {
     // On "See all" there is no title to tell about; the last one's facts keep the line's height, unseen.
     val title = section.items.getOrNull(focusedIndex.intValue.takeIf { it >= 0 } ?: startIndex)
     val item = title ?: section.items.lastOrNull() ?: return
-    val shown = animateFloatAsState(if (rowFocused.value && title != null) 1f else 0f, tween(140), label = "rowInfo")
+    val shown = animateFloatAsState(if (title != null) 1f else 0f, tween(140), label = "rowInfo")
     Box(Modifier.graphicsLayer { alpha = shown.value }) {
         com.finmax.ui.components.FocusSwap(item, key = { it.id }) { CardInfo(it.live(), section.kind) }
     }
@@ -1234,7 +1258,7 @@ fun BigTitle(name: String, modifier: Modifier = Modifier, maxLines: Int = 2, tex
     Text(if (caps) name.uppercase() else name, style = style, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = textAlign, modifier = modifier)
 }
 
-/** ★★★½☆ 7.4 · 2h 35m · ends 20:12 · PG-13 */
+/** ★★★½☆ 7.4 · 2h 35m · Ends 20:12 · PG-13 */
 @Composable
 fun RatingLine(item: BaseItemDto, modifier: Modifier = Modifier, ends: String? = null, /** The outlined tag at its end. */ tag: String? = item.officialRating) {
     val parts = mutableListOf<@Composable () -> Unit>()
@@ -1255,7 +1279,7 @@ fun RatingLine(item: BaseItemDto, modifier: Modifier = Modifier, ends: String? =
             }
         }
     }
-    critics?.let { parts += { Text(com.finmax.ui.components.tomatoes(it), style = MaterialTheme.typography.labelMedium, color = Fm.Text) } }
+    critics?.let { parts += { com.finmax.ui.components.Tomatoes(it, Fm.Text) } }
     val runtime = item.runTimeTicks?.takeIf { it >= 600_000_000 }?.let { formatRuntime(it / 10_000) }
         ?: item.childCount?.takeIf { item.type == BaseItemKind.SERIES }?.let { "$it Season${if (it == 1) "" else "s"}" }
     runtime?.let {

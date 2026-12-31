@@ -101,7 +101,7 @@ class BrowseState(
     }
 
     /** Something was watched or marked: titles that no longer fit the filter go at once, then the list loads again in place. */
-    fun sync(entry: com.finmax.ui.Entry) {
+    fun sync(entry: com.finmax.ui.Entry, /** Asked for by hand: a random order may come out differently. */ again: Boolean = false): Job? {
         fun show(now: List<BaseItemDto>) {
             if (now == items.toList()) return
             val before = items.map { "g/${it.id}" }
@@ -112,14 +112,14 @@ class BrowseState(
         val kept = items.filter { filter.keeps(LiveItems.of(it)) }
         if (total >= 0) total -= items.size - kept.size
         show(kept)
-        if (sort == SortChoice.RANDOM) return // asking again would shuffle it
+        if (sort == SortChoice.RANDOM && !again) return null // asking again would shuffle it
         val after = job
-        job = scope.launch {
+        return scope.launch {
             after?.join()
             runCatching {
                 repo.items(parentId = parentId, types = types, sort = sort, filter = filter, genre = genre, limit = items.size.coerceAtLeast(60))
-            }.onSuccess { show(it.items); total = it.totalRecordCount }
-        }
+            }.onSuccess { show(it.items); total = it.totalRecordCount; error = null }
+        }.also { job = it }
     }
 
     fun loadMore() {
@@ -224,10 +224,10 @@ private fun Browse(tab: Route.Tab?, title: String, emptyText: String = "Nothing 
     }
     Box(Modifier.fillMaxSize()) {
         val behind = Modifier.popoverBlur(pickingGenre)
-        if (tab != null) BarPage(tab, { state.grid.scrolled() }, behind) { page(it) }
-        else Box(behind.fillMaxSize()) {
+        val refresh: suspend () -> Unit = { state.sync(entry, again = true)?.join() }
+        if (tab != null) BarPage(tab, { state.grid.scrolled() }, behind, refresh = refresh) { page(it) }
+        else com.finmax.ui.components.Pulled(refresh, behind, over = { if (touch) BackBar { state.grid.scrolled() } }) {
             page(if (touch) com.finmax.ui.components.TouchBarHeight else 0.dp)
-            if (touch) BackBar { state.grid.scrolled() }
         }
         if (pickingGenre) GenrePicker(state.genres, state.genre, onClose = { pickingGenre = false }) { g ->
             state.genre = g

@@ -182,9 +182,9 @@ class DetailState(private val repo: MediaRepository, val id: UUID, autoLoad: Boo
     }
 
     /** Something was watched or marked: brings the next episode, the seasons and the lists here up to date in place. */
-    fun sync() {
-        val it = (item.value as? Load.Ok)?.value ?: return
-        scope.launch {
+    fun sync(): kotlinx.coroutines.Job? {
+        val it = (item.value as? Load.Ok)?.value ?: return null
+        return scope.launch {
             when (it.type) {
                 BaseItemKind.SERIES -> {
                     val was = nextUp?.seasonId
@@ -201,6 +201,13 @@ class DetailState(private val repo: MediaRepository, val id: UUID, autoLoad: Boo
                 else -> Unit
             }
         }
+    }
+
+    /** Pulled down: the title itself too, without starting over with its first season. */
+    suspend fun again() {
+        runCatching { repo.item(id) }.onSuccess { item.value = Load.Ok(it) }
+        sync()?.join()
+        (item.value as? Load.Ok)?.value?.let { t -> runCatching { moreOnDiscover(t) }.onSuccess { others = it } }
     }
 
     fun selectSeason(s: BaseItemDto) {
@@ -492,7 +499,7 @@ private fun TouchDetail(
         while (System.currentTimeMillis() - (touched?.longValue ?: 0) < FILM_IDLE_MS) delay(250)
         takeOver()?.let { nav.push(Route.Player(item.id, false, null, state.audioIndex, state.subtitleIndex, startMs = it)) }
     }
-    com.finmax.ui.components.TouchTitlePage(repo.backdrop(item), state.list, film = {
+    com.finmax.ui.components.TouchTitlePage(repo.backdrop(item), state.list, refresh = state::again, film = {
         if (video) AmbientVideo(
             item, playing = !scrolled && !menuOpen, resumeMs = fromMs.takeIf { film },
             handOffMs = 0, onHandOff = { go: () -> Long -> running = go }.takeIf { film }, muted = quiet,
@@ -693,12 +700,12 @@ private fun TitleBlock(item: BaseItemDto, repo: MediaRepository, starring: List<
     }
 }
 
-/** "ends 20:12" for anything with a runtime, counting from the resume point. */
+/** "Ends 20:12" for anything with a runtime, counting from the resume point. */
 private fun endsAt(item: BaseItemDto): String? {
     val runtimeMs = (item.runTimeTicks ?: 0) / 10_000
     if (runtimeMs < 60_000 || item.type == BaseItemKind.SERIES) return null
     val left = runtimeMs - (item.userData?.playbackPositionTicks ?: 0) / 10_000
-    return "ends " + java.time.LocalTime.now().plusSeconds(left / 1000)
+    return "Ends " + java.time.LocalTime.now().plusSeconds(left / 1000)
         .format(java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT))
 }
 

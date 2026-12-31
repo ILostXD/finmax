@@ -21,6 +21,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.currentCompositeKeyHashCode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -208,12 +209,15 @@ private class CardWindow(val height: Float, val corner: Float) : Shape {
  * A page pulled past its end gives, and springs back. [pull] is in pixels: above 0 at the top, where the
  * picture grows with it, below 0 at the bottom.
  */
-class Stretch(private val scope: CoroutineScope) : NestedScrollConnection {
+class Stretch(private val scope: CoroutineScope, /** What letting go of it does, pulled far enough at the top. */ val refresher: Refresher? = null) : NestedScrollConnection {
     var pull by mutableFloatStateOf(0f)
         private set
     private var back: Job? = null
     /** The finger is what holds the page out, not a bounce that is still going. */
     private var held = false
+    /** Pulled down by the finger (also while it springs back from that), not bumped by a flick that hit the top. */
+    var byHand by mutableStateOf(false)
+        private set
 
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
         if (source != NestedScrollSource.UserInput || pull == 0f || available.y == 0f) return Offset.Zero
@@ -223,6 +227,7 @@ class Stretch(private val scope: CoroutineScope) : NestedScrollConnection {
         val kept = if (next * pull <= 0f) 0f else next
         val used = kept - pull
         pull = kept
+        if (kept <= 0f) byHand = false
         return Offset(0f, used)
     }
 
@@ -231,12 +236,14 @@ class Stretch(private val scope: CoroutineScope) : NestedScrollConnection {
         back?.cancel()
         held = true
         pull += available.y * 0.5f / (1f + kotlin.math.abs(pull) / 260f)
+        byHand = pull > 0f
         return Offset(0f, available.y)
     }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
         val out = held && pull != 0f
         held = false
+        if (out && refresher?.ready(this) == true) refresher.start(pull)
         if (pull != 0f && back?.isActive != true) settle(0f)
         // Only a page let go while pulled out stays where it is. A flick during a bounce scrolls like any other:
         // eating that one made pages stop dead under the finger.
@@ -245,18 +252,20 @@ class Stretch(private val scope: CoroutineScope) : NestedScrollConnection {
 
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
         if (kotlin.math.abs(available.y) < 400f) return Velocity.Zero
+        byHand = false
         settle((available.y * 0.22f).coerceIn(-1500f, 1500f)) // a flick that hits the end bumps it
         return Velocity(0f, available.y)
     }
 
     private fun settle(speed: Float) {
         back?.cancel()
-        back = scope.launch { animate(pull, 0f, speed, spring(dampingRatio = 0.62f, stiffness = 260f)) { v, _ -> pull = v } }
+        back = scope.launch { animate(pull, 0f, speed, spring(dampingRatio = 0.62f, stiffness = 260f)) { v, _ -> pull = v; if (v <= 0f) byHand = false } }
     }
 }
 
 @Composable
-fun rememberStretch(): Stretch {
+fun rememberStretch(/** Makes it a page that loads again when pulled down. */ refresh: (suspend () -> Unit)? = null): Stretch {
     val scope = rememberCoroutineScope()
-    return remember { Stretch(scope) }
+    val far = with(androidx.compose.ui.platform.LocalDensity.current) { RefreshPull.toPx() }
+    return remember { Stretch(scope, refresh?.let { Refresher(scope, far, it) }) }.also { s -> if (refresh != null) s.refresher?.action = refresh }
 }

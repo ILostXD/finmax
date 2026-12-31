@@ -37,6 +37,7 @@
 
 **Phones and tablets**
 - The same app and design, laid out for touch, upright or sideways.
+- Pull a page down to load it again.
 - A movie starts playing on its page, and Play carries on from there. Scroll down and its buttons move into the top bar.
 - Three tab bar styles: solid, see-through, or a floating glass pill.
 - A player with touch controls and double-tap to skip. Leave the app and the film carries on in a small window.

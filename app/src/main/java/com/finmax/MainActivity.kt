@@ -152,8 +152,8 @@ class MainActivity : ComponentActivity() {
         started++
         app.link.open.value = true
         val away = leftAt > 0 && (leftAt == 1L || android.os.SystemClock.elapsedRealtime() - leftAt > 5 * 60_000)
-        // Something may have been watched on another device meanwhile.
-        if (leftAt > 1 && android.os.SystemClock.elapsedRealtime() - leftAt > 30_000) com.finmax.data.LiveItems.changed()
+        // Something may have been watched on another device or added meanwhile: nothing hears of it while finmax is away.
+        if (leftAt > 1) com.finmax.data.LiveItems.changed()
         leftAt = 0
         if (away && app.settings.current.askProfile && app.sessions.session.value != null) app.sessions.choose()
     }

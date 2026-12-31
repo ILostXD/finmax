@@ -28,6 +28,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -94,7 +95,11 @@ class Arrivals(private val app: FinmaxApp) {
         return true
     }
 
-    suspend fun look() {
+    private val one = kotlinx.coroutines.sync.Mutex()
+    /** One at a time, or two would both tell of the same arrival. */
+    suspend fun look() = one.withLock { lookNow() }
+
+    private suspend fun lookNow() {
         if (!holyArrs.client.isSignedIn) { if (onTheWay.isNotEmpty() || recent.isNotEmpty()) withContext(Dispatchers.Main) { onTheWay = emptyList(); recent = emptyList() }; return }
         val look = holyArrs.arrivals.look()
         if (look.arrived.isNotEmpty()) holyArrs.forgetLibrary()
