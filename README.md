@@ -22,6 +22,8 @@
 
 > [!NOTE]
 > finmax is in alpha. Please report problems in [Issues](https://github.com/ILostXD/finmax/issues).
+>
+> Most of its code is written with AI (Claude). Features are tried on a real TV and phone, and releases go through automated tests.
 
 ## Features
 
