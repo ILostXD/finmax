@@ -105,7 +105,7 @@ class PlayerController(context: Context, private val app: FinmaxApp, private val
                 ctx: Context, mode: Int, selector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
                 fallback: Boolean, handler: android.os.Handler, listener: androidx.media3.exoplayer.video.VideoRendererEventListener,
                 joiningMs: Long, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>,
-            ) = super.buildVideoRenderers(ctx, EXTENSION_RENDERER_MODE_OFF, selector, fallback, handler, listener, joiningMs, out)
+            ) { out += FilmRenderer(ctx, selector, joiningMs, fallback, handler, listener, freshDecoder = false) }
         }.setEnableDecoderFallback(true)
             // The device decodes none of AC3, E-AC3, DTS or TrueHD; FFmpeg does (see DeviceCapabilities).
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON),

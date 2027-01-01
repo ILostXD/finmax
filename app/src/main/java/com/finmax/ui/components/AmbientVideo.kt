@@ -181,6 +181,8 @@ fun AmbientVideo(
 
     // Loading starts right away; the picture (and sound) waits for [reveal], so the wait hides the load.
     val revealNow by rememberUpdatedState(reveal && playing)
+    // Back from the player, this page shows again a moment before it knows where the film was left.
+    val resumeNow by rememberUpdatedState(resumeMs)
     LaunchedEffect(player, texture) {
         val p = player ?: return@LaunchedEffect
         val view = texture ?: return@LaunchedEffect
@@ -236,8 +238,9 @@ fun AmbientVideo(
                 return@withContext
             }
             val repo = app.repo
-            if (resumeMs != null) {
-                p.setMediaItem(MediaItem.fromUri(repo.staticStreamUrl(item.id)), resumeMs)
+            val from = resumeNow
+            if (from != null) {
+                p.setMediaItem(MediaItem.fromUri(repo.staticStreamUrl(item.id)), from)
                 if (!begin()) return@withContext // can't decode this file here: stay on the artwork
                 delay(350) // past the post-seek keyframe smear
                 shown = true
@@ -366,15 +369,8 @@ private fun newPlayer(context: android.content.Context, app: FinmaxApp, sound: B
             fallback: Boolean, handler: android.os.Handler, listener: androidx.media3.exoplayer.video.VideoRendererEventListener,
             joiningMs: Long, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>,
         ) {
-            // FFmpeg is for audio only (above). This player may be handed to the next page's surface:
-            // the Chromecast's decoder, moved to a new surface, keeps showing stale frames (smears,
-            // pictures inside pictures), so build a fresh decoder on every surface change instead.
-            @Suppress("DEPRECATION")
-            out += object : androidx.media3.exoplayer.video.MediaCodecVideoRenderer(
-                ctx, selector, joiningMs, fallback, handler, listener, 50,
-            ) {
-                override fun codecNeedsSetOutputSurfaceWorkaround(name: String) = true
-            }
+            // This player may be handed to the next page's surface.
+            out += com.finmax.playback.FilmRenderer(ctx, selector, joiningMs, fallback, handler, listener, freshDecoder = true)
         }
     }.setEnableDecoderFallback(true)
         // The device decodes none of AC3, E-AC3 or DTS (most of the library); FFmpeg does.
